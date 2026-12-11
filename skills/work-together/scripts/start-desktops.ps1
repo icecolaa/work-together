@@ -21,11 +21,12 @@ if (-not $WorkBuddyGlobalPath) {
   else { $WorkBuddyGlobalPath = 'E:/workbuddy/WorkBuddyAI/WorkBuddyAI.exe' }
 }
 # 主持方自己的桌面承载着协调聊天，重启会杀掉会话：默认跳过同族桌面。
-# 未显式指定时从当前目录 plan.json 的 coordinator 自动检测。
+# 未显式指定时从当前目录 plan.json 或 .work-together/team.config.json 的 coordinator 自动检测。
 if (-not $Coordinator) {
-  $planFile = Join-Path (Get-Location).Path 'plan.json'
-  if (Test-Path -LiteralPath $planFile) {
-    try { $plan = Get-Content -LiteralPath $planFile -Raw -ErrorAction Stop | ConvertFrom-Json; if ($plan.coordinator) { $Coordinator = $plan.coordinator } } catch {}
+  foreach ($cfg in @((Join-Path (Get-Location).Path 'plan.json'), (Join-Path (Get-Location).Path '.work-together/team.config.json'))) {
+    if (Test-Path -LiteralPath $cfg) {
+      try { $parsed = Get-Content -LiteralPath $cfg -Raw -ErrorAction Stop | ConvertFrom-Json; if ($parsed.coordinator) { $Coordinator = $parsed.coordinator; break } } catch {}
+    }
   }
 }
 $desktops = @(

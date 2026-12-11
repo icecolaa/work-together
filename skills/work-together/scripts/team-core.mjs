@@ -1,13 +1,13 @@
 import path from 'node:path';
 import {validatePlan, ownedPath, overlap} from './core.mjs';
-import {EXECUTOR_ORDER, normalizeEngine, family, candidates, lockedCandidate} from './executors.mjs';
+import {EXECUTOR_ORDER, normalizeEngine, normalizeCoordinator, family, candidates, lockedCandidate} from './executors.mjs';
 
 export const ACTIVE = ['claimed', 'creating', 'dispatching', 'running', 'needs_user', 'unknown'];
 export const idPattern = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export function validateTeamPlan(input, root) {
   const plan = structuredClone(input);
   plan.schemaVersion = 2;
-  plan.coordinator ??= 'codex';
+  plan.coordinator = normalizeCoordinator(plan.coordinator ?? 'codex');
   plan.concurrency ??= 2;
   plan.strategy ??= 'balanced';
   plan.maxTasks ??= 24;

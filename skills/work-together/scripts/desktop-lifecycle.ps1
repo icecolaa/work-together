@@ -1,6 +1,11 @@
 ﻿function ConvertTo-WtEngine {
   param([string]$Engine)
-  if ($Engine -eq 'workbuddy') { return 'workbuddy-global' }
+  if (-not $Engine) { return $Engine }
+  $lower = $Engine.ToLowerInvariant()
+  if ($lower -eq 'workbuddy') { return 'workbuddy-global' }
+  if ($lower -eq 'qoder') { return 'qoder-global' }
+  if ($lower -in @('antigravity','gemini-cli')) { return 'gemini' }
+  if ($lower -eq 'gpt') { return 'codex' }
   return $Engine
 }
 

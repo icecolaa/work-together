@@ -1,3 +1,13 @@
+## 0. Gemini 统筹 + GPT（Codex CLI）常用一句话（无 Claude 方案）
+
+在 Gemini（Antigravity / Gemini CLI）聊天里，触发 `work-together` 直接说：
+
+- **独立出方案（防锚定）**：`用 work-together，这个需求你自己先出一份方案，同时让 GPT 也独立出一份方案，别把你的方案提前发给它，最后对比分歧并核实代码再给我结论。`
+- **顾问审方案**：`先别急着写代码，用 work-together 让 GPT 在只读模式下核对真实代码，看看这份方案有没有事实出入或隐患。`
+- **前后端/模块分工派活**：`用 work-together，把后端核心逻辑和测试交给 GPT 在独立 worktree 里做（严格限制文件归属），你负责交互文案、前端和最终独立验收。`
+- **分级限轮审改动**：`用 work-together 让 GPT 按高/中/低分级审一下刚才的改动（最多 2 轮），不要报代码风格，你逐条回代码核实后再决定改不改。`
+- **卡壳快问**：`用 work-together 问问 GPT 对这个问题的看法。`
+
 ## 1. 新手直接复制：老板带员工干活
 
 > 用 work-together 帮我完成【你的目标】。你当老板，先检查当前项目，帮我写清做什么、哪些东西不能动、怎样才算完成，再给员工分活。能独立做的同时做，需要前面成果的排在后面。员工交货后由你亲自检查，合格后汇总，告诉我成果在哪里、检查结果和遗留问题。先在本地完成，不接 Gitee，不发布、不推送。
@@ -6,13 +16,13 @@
 
 ## 2. 需要指定分工时使用的详细提示词
 
-**适用场景**：任务可拆成独立验收包，由当前聊天所在的 AI（Codex、ZCode、Qoder 或 WorkBuddy）负责规划与验证，指派其他工具的桌面会话在同一项目目录后台执行，并能从桌面查看过程。
+**适用场景**：任务可拆成独立验收包，由当前聊天所在的 AI（Gemini、Codex、ZCode、Qoder 或 WorkBuddy）负责规划与验证，指派其他工具的桌面会话在同一项目目录后台执行，并能从桌面查看过程。
 
 **提示词：**
 
-请调用 work-together skill 完成本次任务（Codex 里用 `$work-together`；ZCode、WorkBuddy 按各自的技能调用方式）。
+请调用 work-together skill 完成本次任务（Antigravity/Gemini 直接触发 `work-together`；Codex 里用 `$work-together`；ZCode、WorkBuddy 按各自的技能调用方式）。
 
-主持方：{当前聊天所在的工具，写入 plan.json 的 coordinator，缺省 codex}
+主持方：{当前聊天所在的工具，写入 plan.json 的 coordinator，Gemini 写 gemini，缺省 codex}
 执行器：{默认 auto；或指定 zcode、qoder-global、qoder-cn、workbuddy-global、workbuddy-cn，自动排除老板同族。缺额度或不可用时按 Skill 候选规则切换；结果未知先查原会话，不重复派发}
 共享项目目录：{绝对路径}
 目标：{本次要完成什么}

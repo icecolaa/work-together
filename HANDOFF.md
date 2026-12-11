@@ -1,6 +1,6 @@
 # HANDOFF — work-together 新窗口交接
 
-核对日期：2026-10-27（Asia/Shanghai）。当前源码 **v1.8.2**，本次仅更新文档：以老板写订单、排班分活、检查交货与装箱解释任务规划、依赖、独立验收和本地集成，加入一句话新手入口，校正旧提示词模型策略。执行逻辑未变，macOS 仍为实验性。SkillHub 1.8.1 已核实审核通过；1.8.2 已提交，versionId=464876，提交时审核/内容审核/安全扫描均 pending，不等于已上架。发布记录见 docs/release-1.8.2.md。
+核对日期：2026-12-11（Asia/Shanghai）。当前源码 **v1.9.0**，新增 **Gemini（Antigravity / Gemini CLI）一等统筹支持** 与 **Gemini + GPT（本机 `codex` CLI）五大场景协同**（`scripts/cast.mjs` + `scenes/{plan,check,work,review,ask}.md` + `references/gemini-gpt.md`），面向「无 Claude、有 Gemini + GPT」的协作模式，同时完整保留原有五款免费桌面执行器、team 多 worktree 集成与可选 Gitee 同步。自动化测试 **70/70 通过**（含新增 `tests/gemini-cast.test.mjs` 5 项）；本机已同步至 `~/.codex/skills/work-together` 与 `~/.gemini/config/skills/work-together`（35 文件）；SkillHub `1.9.0` 已提交，`versionId=599640`（审核/安全扫描 `pending`）。发布记录见 `docs/release-1.9.0.md`。
 
 ## 1. 已接受的目标与当前交付
 

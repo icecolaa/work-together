@@ -1,23 +1,52 @@
 ---
 name: work-together
-description: 当用户要求 Codex、ZCode、Qoder 或 WorkBuddy 跨工具或多原生会话协作、在真实桌面并行处理同一项目时使用。支持自动拆分、agent 认领与容量调度、本地消息、独立工作树、统一验收集成及可选 Gitee Issue/PR 同步。当前聊天负责目标与独立验收，桌面会话负责执行。仅在当前聊天内部拆分任务或调用子代理时不使用。
+description: 当用户要求 Gemini（Antigravity/Gemini CLI）、Codex/GPT、ZCode、Qoder 或 WorkBuddy 跨模型/跨工具协同工作时使用。支持 Gemini 统筹调度 GPT（codex CLI）完成独立出方案、顾问审方案、归属/worktree 派活、分级限轮审改动与快问五大场景，以及统筹五款免费桌面执行器并行处理项目（含 team 多 worktree、本地消息箱与可选 Gitee Issue/PR 同步）。当前聊天负责目标、取舍与独立验收；仅在当前聊天内部自言自语或调单模型子代理时不使用。
 slug: work-together
-version: 1.8.2
-displayName: Work Together · 跨工具桌面协作
-summary: 像「老板带员工」一样协作：老板拆任务、分活并验收，多名员工在各自桌面会话干活、分享发现、汇总成果。新手直接本地使用，不需要 Gitee 账号或聊天平台；需要线上任务记录和 PR 交付时，再选配 Gitee 自动同步。Windows 已验证，macOS 实验性。
-tags: [collaboration, multi-agent, desktop-automation, codex, zcode, qoder, workbuddy]
+version: 1.9.0
+displayName: Work Together · Gemini/GPT 与跨工具桌面协作
+summary: 像「老板带员工」一样跨模型协作：支持 Gemini 统筹（无 Claude 也能用 Gemini + GPT 黄金搭档），内置独立出方案、顾问审方案、派活、分级限轮审改动、快问五大场景，并兼容五款免费桌面并行执行、独立 worktree 集成与可选 Gitee 同步。Windows 已验证，macOS 实验性。
+tags: [collaboration, multi-agent, gemini, gpt, codex, desktop-automation, zcode, qoder, workbuddy]
 homepage: https://github.com/icecolaa/work-together
 ---
 
 # Work Together
 
-把你的 AI 聊天当成「老板」，把其他 AI 工具当成「员工」：**老板**（当前聊天）负责拆解任务、划定边界、验收成果；**员工**（其他工具的真实桌面会话）负责具体干活。Codex、ZCode、Qoder、WorkBuddy 六款客户端，任何一款的聊天都能当老板；哪个员工没额度或不可用，就按顺序自动换下一个。配置里「老板」写作 `coordinator`，「员工」写作 `engine`——后文沿用这两个术语。
+把你的 AI 聊天当成「老板」（主助手 / `coordinator`），把其他 AI 模型或桌面工具当成「员工」：**老板**负责拆解任务、划定边界、独立核实与最终验收；**员工**负责出独立方案、挑刺审方案、并行干活或严格审改动。**Gemini（Antigravity / Gemini CLI）、Codex（GPT）、ZCode、Qoder 双区、WorkBuddy 双区**都可以担任老板。
 
-你只需告诉老板「想做什么」，老板会先看项目，补齐做事清单，再带员工执行。可以直接说：
+## Gemini 统筹 + GPT（Codex CLI）五大协同场景（无 Claude 黄金搭档）
+
+没有 Claude 时，直接用 **Gemini 统筹 + GPT 专家** 协同：
+- **Gemini（老板 / 主助手）**：统筹规划、全仓探索、交互文案与前端视角、对比综合方案、逐条回代码核实并做最终验收。
+- **GPT（本机 `codex` CLI，经 `scripts/cast.mjs` 调度）**：独立出第二套方案、只读顾问查错、硬核后端/算法/测试执行、分级限轮审改动、卡壳快问。
+- **免费桌面员工池（ZCode / Qoder / WorkBuddy）**：仍可通过 `workflow.mjs` / `team.mjs` 叠加并行干活；Gemini 主持时五款全部可用且绝不冲突。
+
+先跑 `node <skill>/scripts/cast.mjs show --me gemini` 查看本机就绪成员与场景（若当前主助手不是 Gemini，改传 `--me <你自己>` 防自调），再按用户需求选用：
+
+| 场景 | 用户常怎么说 | 沙箱 / 轮次 | 核心纪律 |
+|---|---|---|---|
+| `plan` 独立出方案 | 「你先出一份方案，同时让 GPT 也独立出一份方案」 | `read-only` / 1 轮 | **禁传主助手预想方案**，只给原始需求与客观事实防锚定；最后对比分歧并核实 |
+| `check` 顾问审方案 | 「先别急着做，让 GPT 看看这个方案有没有问题」 | `read-only` / ≤2 轮 | GPT 查真实代码与配置，报事实出入/风险/替代方案/未核实项；主助手逐条核实 |
+| `work` 派活执行 | 「后端/算法/测试交给 GPT 做，我负责交互文案和验收」 | `workspace-write` / ≤2 轮 | 支持 `--files` 指纹越界检测与 `--worktree` 隔离；交回仅算 `exec_done`，须独立验收 |
+| `review` 审改动 | 「让 GPT 审一下刚才的改动」 | `read-only` / ≤2 轮 | 按高/中/低分级、不报风格、说明怎么发生；第 2 轮仅轻量复核不翻旧账；无否决权 |
+| `ask` 快问 | 「问问 GPT 怎么看」 | `read-only` / 1 轮 | 卡壳或技术选型纠结时快速拿第二意见 |
+
+```powershell
+# 1. 查看本机成员与全部场景（含自定义场景）
+node <skill>/scripts/cast.mjs show --me gemini
+# 2. 按场景调用（支持 --model <名> / --effort <级> / --dry-run 预览）
+node <skill>/scripts/cast.mjs run review --me gemini --diff --task "目标与背景"
+node <skill>/scripts/cast.mjs run work --me gemini --files "src/a.mjs,tests/a.test.mjs" --worktree --task-file .work-together/task.md
+```
+
+完整用法、防锚定细节、限 2 轮复核（`--round 2 --session <id>`）与项目级自定义场景（`.work-together/scenes/*.md`）见 [Gemini + GPT 场景协同指南](references/gemini-gpt.md)。**主助手红线**：只在用户点名或同意时调用其他模型；GPT 的结论只是线索而非圣旨，必须回代码核实后再采纳或修改。
+
+---
+
+## 桌面并发：像开一家小店一样理解流程
+
+需要同时让多个免费桌面会话并行干活（`workflow` 或 `team` 模式）时，把当前聊天（Gemini / Codex / ZCode / Qoder / WorkBuddy）当老板，其他工具的真实桌面会话当员工。你可以直接说：
 
 > 用 work-together，帮我给现有网站增加帮助页并更新使用说明。你当老板，先检查项目，安排能并行的员工干活，再亲自检查成果。先在本地完成，不接 Gitee；不发布、不推送。
-
-### 像开一家小店一样理解流程
 
 | 做事步骤 | 老板带员工的比喻 | 对应概念 |
 |---|---|---|
@@ -49,7 +78,7 @@ homepage: https://github.com/icecolaa/work-together
 
 技术配置中，多员工流程使用 `team` 模式：先读团队说明，老板确认目标、scope 和验收条件，桌面规划器返回经校验的任务图，再调度员工执行；独立 `verify` 后 `collect` 到本地集成分支。只有用户要求 Gitee 自动化时才使用 `gitee sync/watch`，仅发布已验收的专用团队分支。旧 `workflow` 任务包模式仍可使用，同一目录不混跑两种模式。
 
-在任何一款客户端（Codex / ZCode / Qoder / WorkBuddy）的聊天中都可这样开始（项目目录使用当前工作目录，你就是老板）：
+在任何一款客户端（Gemini / Antigravity / Codex / ZCode / Qoder / WorkBuddy）的聊天中都可这样开始（项目目录使用当前工作目录，你就是老板）：
 
 > 使用 work-together 完成【你的目标】。你当老板，先看现有项目，写清要交什么、哪些文件不能动、怎样检查；给员工分好活，能同时做的就同时做，需要前面成果的就排队。员工交货后由你检查，最后告诉我成果在哪里、检查了什么、还有什么问题。先本地完成，不接 Gitee。
 
@@ -71,7 +100,7 @@ homepage: https://github.com/icecolaa/work-together
 
 执行中的任务只有确认原会话已停止，才可带已有产物、原会话 ID 和失败原因转交下一项。创建、派发或连接结果不明确时记 `unknown`，查询原会话，禁止自动重派。模型错误、超时和没回应本身不是停止证明。
 
-计划顶层 `engine` 为默认值，任务可覆写 `engine`。主持方写入 `coordinator`（缺省 `codex`）：Codex 与五款桌面客户端（ZCode、Qoder 双区、WorkBuddy 双区）的聊天**都可以担任主持方**，在哪个聊天里运行本 skill，谁就是主持方；主持方不能把 Exec 指派给同族执行器（如 ZCode 主持时任务自动落到 Qoder/WorkBuddy）。主持方自己的桌面无需调试端口；启动脚本会自动跳过主持方同族桌面，防止重启杀掉协调会话。简单任务用单包；只有文件归属和依赖允许时才并行。旧 `executor=both` 表示 ZCode 与 WorkBuddy 国际版组合，不能写为 `plan.engine=both`。
+计划顶层 `engine` 为默认值，任务可覆写 `engine`。主持方写入 `coordinator`（缺省 `codex`，Gemini 统筹写 `gemini`，兼容 `antigravity` 别名）：Gemini、Codex 与五款桌面客户端（ZCode、Qoder 双区、WorkBuddy 双区）的聊天**都可以担任主持方**，在哪个聊天里运行本 skill，谁就是主持方；主持方不能把 Exec 指派给同族执行器（Gemini / Codex 主持时五款桌面全可用；ZCode 主持时任务自动落到 Qoder/WorkBuddy）。主持方自己的桌面无需调试端口；启动脚本会自动跳过主持方同族桌面，防止重启杀掉协调会话。简单任务用单包；只有文件归属和依赖允许时才并行。旧 `executor=both` 表示 ZCode 与 WorkBuddy 国际版组合，不能写为 `plan.engine=both`。
 
 ## 环境与启动
 
@@ -99,6 +128,7 @@ ZCode 默认权限为 `yolo`，Qoder 与 WorkBuddy 为 `bypassPermissions`。用
 
 ## 配套材料（按需读取，不用一次读完）
 
+- **Gemini + GPT 场景协同**：见 [references/gemini-gpt.md](references/gemini-gpt.md)——无 Claude 时的角色分工、五大场景模板（`scenes/`）、防锚定与限 2 轮审查、自定义场景扩展。
 - **遇到问题**：按症状查 [references/faq.md](references/faq.md)——桌面不可见、verify 退出码 2、连接断开/unknown、headless 主持启动失败、模型费率判断等高频问题与反模式。
 - **第一次使用**：通读 [references/walkthrough.md](references/walkthrough.md) 端到端样例（含一次真实的"模型请求 error → 退回原会话修复"支线）。
 - **macOS 用户**：适配为实验性、未现场验证，先读 [references/macos.md](references/macos.md) 的边界与真机验证清单。

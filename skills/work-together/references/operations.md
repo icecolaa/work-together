@@ -19,7 +19,7 @@ team 需要同步 Gitee Issue/PR 时，使用 [Gitee 接入说明](gitee.md) 的
 | `workflow.mjs open <包ID>` | 重新定位桌面会话，修复显示 | 派发了但桌面没显示/选中错误 |
 | `workflow.mjs verify <包ID> <证据文件> [--self-review]` | 登记独立验收证据，状态转 verified；接管后同族未验收包须 `--self-review` 显式登记自验 | 主持方核对完产物后 |
 | `workflow.mjs cancel <包ID>` | 向原会话送停止请求 | 需要中断某包时 |
-| `workflow.mjs takeover <执行器>` | 主持方失效（缺额度/失联）时移交主持权：写 coordinatorHistory，此后派发排除现任同族；调度器运行中禁止接管 | 原主持方无法继续，由其他工具会话接管时 |
+| `workflow.mjs takeover <主持方/执行器>` | 主持方失效（缺额度/失联）时移交主持权（支持 `gemini` / `codex` / 五款桌面执行器）：写 coordinatorHistory，此后派发排除现任同族；调度器运行中禁止接管 | 原主持方无法继续，由其他工具会话接管时 |
 
 状态机：`queued → running → needs_user → exec_done → verified`；异常分支 `failed / unknown / blocked / cancelled`。unknown 不重派，先查原会话。遇到问题按症状查 [faq.md](faq.md)。
 
@@ -67,7 +67,7 @@ ZCode / Qoder 通过 `--remote-debugging-address=127.0.0.1 --remote-debugging-po
 }
 ```
 
-顶层 `coordinator` 声明主持方（缺省 codex）；不能把 Exec 派给同一主持工具。主持方自身无需调试端口，只有执行器需要。engine 缺省或 `auto` 按五级列表选择；显式 engine 从该项开始依次向后回退，`fallback=false` 锁定该项，适合逐项 smoke。任务可覆写 engine；混排/自动回退时避免顶层固定跨工具 model。`open`、`cancel` 和验收均使用该包当前实际执行器。
+顶层 `coordinator` 声明主持方（缺省 `codex`，支持 `gemini` 及别名 `antigravity`、`codex` 及五款桌面执行器）；不能把 Exec 派给同一主持工具。主持方自身无需调试端口，只有执行器需要。engine 缺省或 `auto` 按五级列表选择；显式 engine 从该项开始依次向后回退，`fallback=false` 锁定该项，适合逐项 smoke。任务可覆写 engine；混排/自动回退时避免顶层固定跨工具 model。`open`、`cancel` 和验收均使用该包当前实际执行器。
 
 候选顺序与模型固定为：`zcode` 精确 `GLM-5.3-FlashX` → `qoder-global` 免费 DeepSeek → `qoder-cn` 免费 DeepSeek → `workbuddy-global` 免费 DeepSeek → `workbuddy-cn` 免费工具模型。后四项必须从当次桌面元数据确认明确零费率，Auto、未知、空费率和收费模型均被排除。无免费候选不启用最低付费选项。用户授权此顺序下的自动切换，无需重复确认。
 
@@ -91,7 +91,7 @@ headless 主持（如 `codex exec`、WorkBuddy 命令沙箱）无法承载长驻
 
 ## 桌面查看与介入
 
-派发后脚本自动打开当前项目并选择对应任务，不再要求用户从旧项目里自行寻找。ZCode 使用当前安装的 ZCode.exe `--open-workspace <项目绝对路径>` 和真实会话导航状态；WorkBuddy 使用原生会话路由。侧栏标题前缀随主持方显示为 `[Codex/包ID]`、`[ZCode/包ID]` 或 `[WorkBuddy/包ID]`，正文应出现 `协作任务包：包ID`。两者都确认后记录 `.work-together/<包ID>.visibility.json`。未确认则明确报告，`verify` 会阻断；任务可能已在运行，不能为了显示问题重复派发。
+派发后脚本自动打开当前项目并选择对应任务，不再要求用户从旧项目里自行寻找。ZCode 使用当前安装的 ZCode.exe `--open-workspace <项目绝对路径>` 和真实会话导航状态；WorkBuddy 使用原生会话路由。侧栏标题前缀随主持方显示为 `[Gemini/包ID]`、`[Codex/包ID]`、`[ZCode/包ID]`、`[Qoder/包ID]` 或 `[WorkBuddy/包ID]`，正文应出现 `协作任务包：包ID`。两者都确认后记录 `.work-together/<包ID>.visibility.json`。未确认则明确报告，`verify` 会阻断；任务可能已在运行，不能为了显示问题重复派发。
 
 已有任务显示在错误项目、旧 smoke-zcode 会话或侧栏收起时，在**实际任务项目根目录**执行 `node <runner绝对路径> open <包ID>`。命令只打开已有会话，不发送新消息、不重建会话，不影响原调度进程。该项目必须已有 `.work-together/state.json` 和 sessionId。普通轮询不切屏，派发和首次 needs_user 自动定位；用户仍可在侧栏切换并行任务。
 

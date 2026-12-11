@@ -1,8 +1,21 @@
 export const EXECUTOR_ORDER = ['zcode', 'qoder-global', 'qoder-cn', 'workbuddy-global', 'workbuddy-cn'];
 export const EXECUTOR_PORTS = {zcode:19331, 'qoder-global':19333, 'qoder-cn':19334, 'workbuddy-global':19332, 'workbuddy-cn':19335};
+export const COORDINATOR_ONLY = ['codex', 'gemini'];
 export const normalizeEngine = engine => engine === 'workbuddy' ? 'workbuddy-global' : engine === 'qoder' ? 'qoder-global' : engine;
+export const normalizeCoordinator = coordinator => {
+  if (!coordinator) return 'codex';
+  const lowered = String(coordinator).trim().toLowerCase();
+  if (lowered === 'antigravity' || lowered === 'gemini-cli') return 'gemini';
+  if (lowered === 'gpt') return 'codex';
+  return normalizeEngine(lowered);
+};
 export const validEngine = engine => engine === 'auto' || EXECUTOR_ORDER.includes(normalizeEngine(engine));
-export const family = engine => normalizeEngine(engine)?.split('-')[0];
+export const validCoordinator = coordinator => {
+  const normalized = normalizeCoordinator(coordinator);
+  return COORDINATOR_ONLY.includes(normalized) || EXECUTOR_ORDER.includes(normalized);
+};
+export const family = engine => normalizeCoordinator(engine)?.split('-')[0];
+export const coordinatorLabel = coordinator => ({codex:'Codex', gemini:'Gemini', zcode:'ZCode', qoder:'Qoder', workbuddy:'WorkBuddy'})[family(coordinator)] || coordinator;
 
 export function candidates(engine = 'auto', coordinator = 'codex', attempted = []) {
   const start = engine === 'auto' ? 0 : EXECUTOR_ORDER.indexOf(normalizeEngine(engine));

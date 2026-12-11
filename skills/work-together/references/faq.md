@@ -55,8 +55,11 @@ macOS 是**实验性适配、未现场验证**：核心调度逻辑与页面匹�
 **Q：限时免费结束、额度用尽或助手不可用，能自动换吗？**
 用户已授权按五级顺序切换。预检失败可直接尝试后项；任务已发出则必须确认旧会话已停止，带已有产物和原会话信息接续。超时、连接断开、创建/发送结果不明均不能推断停止；保持 `unknown` 并查原会话。每任务每候选至多尝试一次，耗尽后报告具体原因。
 
-**Q：主持方（如 Codex）没额度了、会话中断，剩下的活谁干？**
-由其他工具的聊天接管主持职责：在新工具的聊天里进入同一项目目录，运行 `workflow.mjs takeover <执行器>`（调度器运行中会拒绝，先等其退出）。接管写入 `coordinatorHistory`，此后派发自动排除现任主持方同族执行器，`run --resume` 仍按初始主持方校验。**自验红线**：由现任主持方同族执行且未验收的包，`verify` 默认拒绝（自验不成立）——加 `--self-review` 显式登记（记录 reviewer/selfReviewed），或交由其他工具/原主持方复核；接管输出会列出这些风险包。
+**Q：我没有 Claude，只有 Gemini 和 GPT，怎么用本 Skill 协同？**
+直接把 Gemini（如 Antigravity / Gemini CLI）当老板/统筹方，通过 `scripts/cast.mjs` 调度本机 `codex` CLI（GPT）：先跑 `node <skill>/scripts/cast.mjs show --me gemini`，再按需要运行 `plan`（独立出方案）、`check`（顾问审方案）、`work`（派活执行，支持 `--files` 指纹越界检测与 `--worktree` 隔离）、`review`（高/中/低分级且限 2 轮审改动）、`ask`（快问）。同时仍可在 `plan.json` / `team.config.json` 写 `"coordinator": "gemini"` 叠加调度全部五款免费桌面执行器，互不冲突。详情见 [gemini-gpt.md](gemini-gpt.md)。
+
+**Q：主持方（如 Codex 或 Gemini）没额度了、会话中断，剩下的活谁干？**
+由其他工具的聊天接管主持职责：在新工具的聊天里进入同一项目目录，运行 `workflow.mjs takeover <gemini|codex|执行器>`（调度器运行中会拒绝，先等其退出）。接管写入 `coordinatorHistory`，此后派发自动排除现任主持方同族执行器，`run --resume` 仍按初始主持方校验。**自验红线**：由现任主持方同族执行且未验收的包，`verify` 默认拒绝（自验不成立）——加 `--self-review` 显式登记（记录 reviewer/selfReviewed），或交由其他工具/原主持方复核；接管输出会列出这些风险包。
 
 **Q：接管后能改 plan.json 吗？**
 不能。接管只改 `state.json` 的主持方；plan.json 与 planHash 不动，resume 才能通过。接管后的主持方职责是跟进、验收与收尾，不做重新规划；要改计划就等本轮收尾、归档 `.work-together` 后开新一轮。

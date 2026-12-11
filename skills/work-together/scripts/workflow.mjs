@@ -4,7 +4,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {Desktop} from './cdp.mjs';
 import {validatePlan,canStart,atomicJson,summarize,fingerprint,boundaryChanges} from './core.mjs';
-import {EXECUTOR_ORDER,normalizeEngine,candidates,selectExecutor,stopped,confirmStopped,family,lockedCandidate} from './executors.mjs';
+import {EXECUTOR_ORDER,normalizeEngine,normalizeCoordinator,validCoordinator,coordinatorLabel,candidates,selectExecutor,stopped,confirmStopped,family,lockedCandidate} from './executors.mjs';
 async function connect(engine,options={}) {
   engine=normalizeEngine(engine);
   const Type=engine.startsWith('qoder')?(await import('./qoder.mjs')).QoderDesktop:Desktop;
@@ -65,10 +65,10 @@ async function main(){
   }
   if(cmd==='cancel'){const s=read(stateFile),j=s.jobs[args[0]];if(!j?.sessionId)throw Error('未知会话');const d=await connect(j.engine||s.engine);try{await d.cancel(root,j.sessionId);fs.mkdirSync(path.join(dir,'controls'),{recursive:true});atomicJson(path.join(dir,'controls',j.id+'.json'),{action:'cancel'});console.log('停止请求已送到原会话；请检查桌面最终状态');}finally{d.close();}return;}
   if(cmd==='takeover'){
-    if(!args[0])throw Error('takeover 需要目标执行器：'+EXECUTOR_ORDER.join(' / '));
-    const engine=normalizeEngine(args[0]);
-    if(!EXECUTOR_ORDER.includes(engine))throw Error('未知执行器：'+args[0]);
-    const s=read(stateFile),prev=s.coordinator||'codex';
+    if(!args[0])throw Error('takeover 需要目标主持方/执行器：gemini / codex / '+EXECUTOR_ORDER.join(' / '));
+    const engine=normalizeCoordinator(args[0]);
+    if(!validCoordinator(engine))throw Error('未知执行器：'+args[0]);
+    const s=read(stateFile),prev=normalizeCoordinator(s.coordinator||'codex');
     if(family(engine)===family(prev))throw Error(`主持方已是 ${prev}（同族 ${family(prev)}），无需接管`);
     const lockFile=path.join(dir,'runner.lock');let alive=null;
     try{if(fs.existsSync(lockFile)){const owner=read(lockFile);process.kill(owner.pid,0);alive=owner.pid;}}catch{}
@@ -89,9 +89,9 @@ async function main(){
   if(fs.existsSync(lock)){const old=read(lock);let alive=false;try{process.kill(old.pid,0);alive=true;}catch{}if(alive)throw Error(`调度器 ${old.pid} 正在运行`);if(!args.includes('--resume'))throw Error('发现旧锁，请检查原桌面会话后用 run <plan> --resume 查询恢复');fs.unlinkSync(lock);}
   let state=fs.existsSync(stateFile)&&args.includes('--resume')?read(stateFile):{engine:plan.engine,coordinator:plan.coordinator,planFile,jobs:Object.fromEntries(plan.tasks.map(t=>[t.id,{id:t.id,status:'queued',engine:t.engine||plan.engine,attempted:[],history:[]}]))};
   if(state.engine!==plan.engine||state.planFile!==planFile)throw Error('恢复时必须使用原 plan 和 engine');
-  const origin=(state.coordinatorHistory?.[0]?.from)||(state.coordinator||'codex');
+  const origin=normalizeCoordinator((state.coordinatorHistory?.[0]?.from)||(state.coordinator||'codex'));
   if(origin!==plan.coordinator)throw Error('恢复时必须使用原 plan、engine 和初始主持方');
-  state.coordinator=state.coordinator||plan.coordinator;
+  state.coordinator=normalizeCoordinator(state.coordinator||plan.coordinator);
   if(state.planHash&&state.planHash!==planHash)throw Error('计划在运行后发生变化；恢复前须核对原计划，不允许静默更换文件归属或依赖');
   for(const t of plan.tasks)if(state.jobs[t.id]){const j=state.jobs[t.id];j.engine??=t.engine||plan.engine;j.attempted??=[];j.history??=[];}
   state.planHash=planHash;
@@ -99,7 +99,7 @@ async function main(){
   if(fs.existsSync(stateFile)&&!args.includes('--resume'))throw Error('此目录已有运行记录；用 --resume 恢复，或先归档整个 .work-together 后开始新任务');
   state.pid=process.pid;const lockFd=fs.openSync(lock,'wx');try{fs.writeFileSync(lockFd,JSON.stringify({pid:process.pid}));}finally{fs.closeSync(lockFd);}
   state.baseline??=fingerprint(root);
-  const hostLabel={codex:'Codex',zcode:'ZCode',qoder:'Qoder',workbuddy:'WorkBuddy'}[family(state.coordinator)]||state.coordinator;
+  const hostLabel=coordinatorLabel(state.coordinator);
   const desktops={};
   async function getDesktop(engine){engine=normalizeEngine(engine);return desktops[engine]??(desktops[engine]=await connect(engine,{model:plan.models?.[engine]||(normalizeEngine(plan.engine)===engine?plan.model:undefined),mode:plan.mode,permissionMode:plan.permissionMode}));}
   const desktopFor=j=>getDesktop(j.engine||state.engine);

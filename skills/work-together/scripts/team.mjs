@@ -4,6 +4,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {TeamStore} from './team-store.mjs';
 import {validateTeamPlan, teamView} from './team-core.mjs';
+import {normalizeCoordinator, validCoordinator} from './executors.mjs';
 import {Workspaces} from './team-workspace.mjs';
 import {TeamRuntime, planWithDesktop, renderTeam} from './team-runtime.mjs';
 
@@ -21,9 +22,10 @@ const once = args.includes('--once'); if (once) args.splice(args.indexOf('--once
 const dryRun = args.includes('--dry-run'); if (dryRun) args.splice(args.indexOf('--dry-run'), 1);
 const issuesOnly = args.includes('--issues-only'); if (issuesOnly) args.splice(args.indexOf('--issues-only'), 1);
 const interval = Number(option('--interval', '60'));
+const initCoordinator = option('--coordinator', '');
 const [command = 'help', ...pos] = args;
 const read = file => JSON.parse(fs.readFileSync(path.resolve(file), 'utf8'));
-const defaultConfig = () => ({schemaVersion: 2, coordinator: 'codex', strategy: 'balanced', concurrency: 2, maxTasks: 24,
+const defaultConfig = (coordinator = 'codex') => ({schemaVersion: 2, coordinator, strategy: 'balanced', concurrency: 2, maxTasks: 24,
   spec: 'SPEC.md', scope: ['src', 'tests', 'docs'],
   agents: [{id: 'zcode-01', engine: 'zcode', capacity: 1}, {id: 'qoder-01', engine: 'qoder-global', capacity: 1}],
   checks: []});
@@ -51,9 +53,11 @@ async function main() {
   const projection = path.join(dir, 'state.json');
   if (fs.existsSync(projection) && JSON.parse(fs.readFileSync(projection, 'utf8')).mode !== 'team') throw Error('此目录已有旧模式运行记录，先验收/归档，不混用 team');
   if (command === 'init') {
+    const coordinator = initCoordinator ? normalizeCoordinator(initCoordinator) : 'codex';
+    if (!validCoordinator(coordinator)) throw Error('coordinator 必须为 gemini、codex 或有效桌面执行器');
     const file = path.join(dir, 'team.config.json');
-    fs.writeFileSync(file, JSON.stringify(defaultConfig(), null, 2) + '\n', {flag: 'wx'});
-    console.log(`已创建 ${file}，按项目编辑 scope、agent 容量、Spec 和 checks`); return;
+    fs.writeFileSync(file, JSON.stringify(defaultConfig(coordinator), null, 2) + '\n', {flag: 'wx'});
+    console.log(`已创建 ${file}（coordinator=${coordinator}），按项目编辑 scope、agent 容量、Spec 和 checks`); return;
   }
   if (command === 'gitee') {
     const {GiteeClient} = await import('./gitee-client.mjs');

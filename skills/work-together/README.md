@@ -1,6 +1,8 @@
-# Work Together · 跨工具桌面协作
+# Work Together · Gemini/GPT 与跨工具桌面协作
 
-把当前聊天当老板，其他工具的桌面会话当员工：老板写订单、排班分活、检查交货，员工各做自己的文件并分享发现。新手直接本地用，不需要 Gitee 账号或聊天平台。
+把当前聊天当老板（支持 **Gemini / Antigravity**、Codex、ZCode、Qoder、WorkBuddy），其他模型或桌面会话当员工：老板写订单、排班分活、检查交货，员工各做自己的文件并分享发现。新手直接本地用，不需要 Gitee 账号或聊天平台。
+
+没有 Claude 时，直接用 **Gemini 统筹 + GPT（本机 `codex` CLI）**：运行 `node scripts/cast.mjs show --me gemini` 即可使用 `plan`（独立出方案）、`check`（顾问审方案）、`work`（归属/worktree 派活）、`review`（分级限 2 轮审改动）、`ask`（快问）五大场景，也可叠加五款免费桌面员工并行干活。
 
 第一次可以直接说：
 
@@ -28,14 +30,18 @@ node <本skill绝对路径>/scripts/workflow.mjs run plan.json
 
 | 文件 | 用途 |
 |---|---|
-| [SKILL.md](SKILL.md) | 主持方工作流、候选优先级与截图验收 |
+| [SKILL.md](SKILL.md) | Gemini + GPT 五大场景、桌面主持方工作流与验收纪律 |
+| [references/gemini-gpt.md](references/gemini-gpt.md) | 无 Claude 时的 Gemini 统筹 + GPT 场景协同与自定义扩展 |
+| `scenes/*.md` | 五大内置协同场景模板（plan/check/work/review/ask） |
+| `scripts/cast.mjs` | Gemini 统筹调度 GPT（codex CLI）的零依赖引擎 |
 | [references/operations.md](references/operations.md) | Windows 路径/端口、计划、切换、恢复和验收 |
 | [references/faq.md](references/faq.md) | 桌面不可见、unknown、免费模型和启动排障 |
-| [references/walkthrough.md](references/walkthrough.md) | 历史双客户端实战，模型与优先级以 v1.4.0 Skill 为准 |
+| [references/walkthrough.md](references/walkthrough.md) | 历史双客户端实战，模型与优先级以当前 Skill 为准 |
 | [references/macos.md](references/macos.md) | 实验性 macOS 边界与验证清单 |
-| [examples/plan.example.json](examples/plan.example.json) | 旧双客户端计划模板，可改为 engine=auto |
+| [examples/plan.example.json](examples/plan.example.json) | 任务计划模板，可把 coordinator 设为 gemini、engine 设为 auto |
 | [examples/SPEC.template.md](examples/SPEC.template.md) | 目标、边界、交付、验收和回退模板 |
-| `scripts/workflow.mjs` | doctor/run/status/watch/open/verify/cancel |
+| `scripts/workflow.mjs` | doctor/run/status/watch/open/verify/cancel/takeover |
+| `scripts/team.mjs` | 自动拆分、独立 worktree、本地消息箱、集成与可选 Gitee 同步 |
 | `scripts/start-desktops.ps1` | 五款 Windows 桌面启动、复用与保护 |
 
-文件归属不是操作系统沙箱。同文件、共享构建、端口与数据库操作必须协调。没有 Codex 桌面执行适配器；仅在当前聊天内拆子任务无需本 Skill。
+文件归属不是操作系统沙箱。同文件、共享构建、端口与数据库操作必须协调。桌面并发暂不含 Codex 桌面桥（GPT 协同请走 `scripts/cast.mjs` 的 `codex` CLI 通道）；仅在当前聊天内拆子任务无需本 Skill。

@@ -4,7 +4,7 @@
 
 **新手直接本地用，不需要 Gitee 账号或聊天平台。** 本地就能完成拆任务、分配、消息共享、验收和成果汇总；按 [本地团队说明](skills/work-together/references/team.md) 准备本地 Git 和桌面工具即可。需要线上任务记录和 PR 交付时，再选配 [Gitee 自动同步](skills/work-together/references/gitee.md)。
 
-支持 Codex、ZCode、Qoder 国际/国内版、WorkBuddy 国际/国内版六款客户端，任意一款的聊天都能担任老板（主持方）；执行工作由其他工具的桌面员工承担。
+支持 **Gemini（Antigravity / Gemini CLI）**、Codex（GPT）、ZCode、Qoder 国际/国内版、WorkBuddy 国际/国内版七族客户端，任意一款的聊天都能担任老板（主持方）。**没有 Claude 时，可直接用 Gemini 统筹 + GPT（本机 `codex` CLI）完成独立出方案、顾问审方案、归属/worktree 派活、分级限轮审改动和快问五大场景**，并可按需叠加五款免费桌面员工并行干活。
 
 适合跨模块代码改动、多文稿生产、网页/小程序截图等多产物工作流；单文件小改动或必须同时写同一文件的工作不必强行并行。
 
@@ -26,11 +26,33 @@
 
 想查看进展，只需问「现在谁在做什么，哪些等检查，有没有卡住？」。免费模型选择可理解为按名单找符合预算的员工；老板检查当前资格，找不到就报告，不自动改用收费模型。Windows 是已验证平台，macOS 仍为实验性；通俗讲解不改变这些实际限制。
 
+## Gemini 统筹 + GPT（Codex CLI）场景协同（v1.9.0，无 Claude 方案）
+
+针对没有 Claude、拥有 **Gemini + GPT** 的协作场景，新增零依赖 `scripts/cast.mjs` 与 5 套可自定义场景模板（`skills/work-together/scenes/`）：
+
+| 场景 | 一句话怎么说 | 沙箱 / 轮次 | 核心机制 |
+|---|---|---|---|
+| `plan` 独立出方案 | 「你先出一份方案，同时让 GPT 也独立出一份方案」 | `read-only` / 1 轮 | 禁传主助手方案防锚定；最后对比分歧与代码证据 |
+| `check` 顾问审方案 | 「先别急着做，让 GPT 看看这个方案有没有问题」 | `read-only` / ≤2 轮 | 只读查真实代码与配置，按事实出入/风险/替代/未核实反馈 |
+| `work` 派活执行 | 「后端/算法/测试交给 GPT 做，我负责交互文案和验收」 | `workspace-write` / ≤2 轮 | 支持 `--files` 指纹越界检测（退出码 2）与 `--worktree` 隔离 |
+| `review` 审改动 | 「让 GPT 审一下刚才的改动」 | `read-only` / ≤2 轮 | 高/中/低分级、不报风格、第 2 轮仅轻量复核、无否决权 |
+| `ask` 快问 | 「问问 GPT 怎么看」 | `read-only` / 1 轮 | 卡壳或选型纠结时快速拿第二意见 |
+
+```powershell
+# 查看本机就绪成员（自动识别 codex CLI）与全部场景
+node skills/work-together/scripts/cast.mjs show --me gemini
+# 预览或运行场景（支持 --model / --effort / --round 2 / --session / --worktree）
+node skills/work-together/scripts/cast.mjs run review --me gemini --diff --task "目标与背景"
+```
+
+完整说明与项目级自定义场景（`.work-together/scenes/*.md`）见 [Gemini + GPT 场景协同指南](skills/work-together/references/gemini-gpt.md)。
+
 ## 主持方 × 执行器
 
-| 主持方（写 `coordinator`，缺省 `codex`） | 可调度的执行器 |
+| 主持方（写 `coordinator`，缺省 `codex`，Gemini 写 `gemini`） | 可调度的执行器 / 专家 |
 |---|---|
-| Codex 聊天 | 其余五款桌面全部可用 |
+| Gemini（Antigravity / Gemini CLI）聊天 | **GPT (`codex` CLI 场景协同)** + 其余五款免费桌面全部可用 |
+| Codex 聊天 | 其余五款免费桌面全部可用 |
 | ZCode 聊天 | Qoder 双区 + WorkBuddy 双区（同族 ZCode 自动排除） |
 | Qoder 国际/国内版聊天 | ZCode + WorkBuddy 双区（整个 Qoder 家族排除） |
 | WorkBuddy 国际/国内版聊天 | ZCode + Qoder 双区（整个 WorkBuddy 家族排除） |
@@ -53,10 +75,10 @@
 
 ## 主持方失效与接管
 
-主持方（如 Codex）没额度或会话中断时，在其他工具的聊天里运行：
+主持方（如 Codex 或 Gemini）没额度或会话中断时，在其他工具的聊天里运行：
 
 ```powershell
-node <skill>/scripts/workflow.mjs takeover <执行器>
+node <skill>/scripts/workflow.mjs takeover <gemini|codex|执行器>
 ```
 
 主持权写入 `coordinatorHistory`（status/STATUS.md 显示来源），接管后的派发排除现任主持方同族，`run --resume` 仍按初始主持方校验。**自验红线**：由现任主持方同族执行且未验收的包，`verify` 默认拒绝，加 `--self-review` 才显式登记（state 记录 reviewer/selfReviewed），或交由其他工具复核。
@@ -69,7 +91,10 @@ node <skill>/scripts/workflow.mjs takeover <执行器>
 
 ## 安装与启动
 
-把 `skills/work-together` 整个目录复制到主持工具的技能目录（Codex 为 `~/.codex/skills/work-together`，重开聊天后 `$work-together` 调用；其他客户端可直接给聊天 SKILL.md 绝对路径）。需要 Node.js >= 22.13，无 npm 运行依赖；team 使用 Node 内置 SQLite。
+把 `skills/work-together` 整个目录复制到主持工具的技能目录：
+- **Gemini / Antigravity**：复制到 `~/.gemini/config/skills/work-together`
+- **Codex**：复制到 `~/.codex/skills/work-together`（重开聊天后 `$work-together` 调用）
+- 其他客户端可直接给聊天 `SKILL.md` 绝对路径。需要 Node.js >= 22.13，无 npm 运行依赖；team 使用 Node 内置 SQLite。
 
 ```powershell
 # 启动/复用桌面：auto 按五级列表，自动跳过主持方同族桌面（防误杀协调会话）
@@ -128,7 +153,8 @@ node <skill>/scripts/team.mjs gitee watch --interval 60
 
 ## 文档地图
 
-- [主持方工作流 SKILL.md](skills/work-together/SKILL.md) — 六步工作流、候选策略、接管语义
+- [主持方工作流 SKILL.md](skills/work-together/SKILL.md) — Gemini + GPT 五大场景、六步桌面工作流、候选策略、接管语义
+- [Gemini + GPT 场景协同](skills/work-together/references/gemini-gpt.md) — 无 Claude 时的黄金分工、`cast.mjs` 命令与自定义场景扩展
 - [运行说明](skills/work-together/references/operations.md) — 命令速查表、plan.json 结构、恢复/取消/回退
 - [FAQ](skills/work-together/references/faq.md) — 按症状索引的反模式与高频问题
 - [端到端样例](skills/work-together/references/walkthrough.md) / [plan 与 SPEC 模板](skills/work-together/examples/)
