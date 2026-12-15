@@ -1,6 +1,6 @@
 # HANDOFF — work-together 新窗口交接
 
-核对日期：2026-12-11（Asia/Shanghai）。当前源码 **v1.9.0**，新增 **Gemini（Antigravity / Gemini CLI）一等统筹支持** 与 **Gemini + GPT（本机 `codex` CLI）五大场景协同**（`scripts/cast.mjs` + `scenes/{plan,check,work,review,ask}.md` + `references/gemini-gpt.md`），面向「无 Claude、有 Gemini + GPT」的协作模式，同时完整保留原有五款免费桌面执行器、team 多 worktree 集成与可选 Gitee 同步。自动化测试 **70/70 通过**（含新增 `tests/gemini-cast.test.mjs` 5 项）；本机已同步至 `~/.codex/skills/work-together` 与 `~/.gemini/config/skills/work-together`（35 文件）；SkillHub `1.9.0` 已提交，`versionId=599640`（审核/安全扫描 `pending`）。发布记录见 `docs/release-1.9.0.md`。
+核对日期：2026-12-15（Asia/Shanghai）。当前源码 **v1.10.0**，在 v1.9.0「Gemini 一等统筹 + GPT 五大场景协同」基础上，全面补齐 **Codex 实时可见执行过程**：`scripts/cast.mjs` 升级为异步流式观测（Windows 自动直连 `codex.exe`），逐行解析思考/命令/文件变更/工具/待办/报错事件并持续写入 `LIVE.md`、`progress.log` 与 `state.json`；收到 `thread.started` 瞬间自动拉起 Codex 桌面端会话（`codex://threads/<sessionId>`），新增 `--view auto|app|window|both|none`、`--detach` 后台执行以及 `status` / `watch` / `open [--window|--tui|--app-dir]` / `list` 观测子命令。本轮 `tests/gemini-cast.test.mjs`（6/6）与 v1/startup 回归（38/38）全部通过（未改动的 `team`/`gitee` 延续 v1.9.0 的 27/27 基线）；本机已同步至 `~/.codex/skills/work-together` 与 `~/.gemini/config/skills/work-together`（35 文件）；SkillHub `1.10.0` 已提交，`versionId=611773`（审核/安全扫描 `pending`）。发布记录见 `docs/release-1.10.0.md`。
 
 ## 1. 已接受的目标与当前交付
 

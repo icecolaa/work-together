@@ -9,7 +9,10 @@ import {validatePlan} from '../skills/work-together/scripts/core.mjs';
 import {EXECUTOR_ORDER, candidates, normalizeCoordinator, validCoordinator, coordinatorLabel, family} from '../skills/work-together/scripts/executors.mjs';
 import {validateTeamPlan} from '../skills/work-together/scripts/team-core.mjs';
 import {git} from '../skills/work-together/scripts/team-workspace.mjs';
-import {loadScenes, buildCastPlan, buildCodexArgs, runCast, inspectEnvironment} from '../skills/work-together/scripts/cast.mjs';
+import {
+  loadScenes, buildCastPlan, buildCodexArgs, runCast, inspectEnvironment,
+  formatCodexEvent, listRuns, readRun, openRun, watchRun, codexDeeplink
+} from '../skills/work-together/scripts/cast.mjs';
 
 const scriptsDir = fileURLToPath(new URL('../skills/work-together/scripts/', import.meta.url));
 const workflowScript = path.join(scriptsDir, 'workflow.mjs');
@@ -42,16 +45,22 @@ const outIdx = args.indexOf('-o');
 const outFile = outIdx >= 0 ? args[outIdx + 1] : null;
 const cwdIdx = args.indexOf('-C');
 const workDir = cwdIdx >= 0 ? args[cwdIdx + 1] : process.cwd();
+console.log(JSON.stringify({type: 'thread.started', thread_id: 'thr_mock_123'}));
+console.log(JSON.stringify({type: 'turn.started'}));
+console.log(JSON.stringify({type: 'item.completed', item: {type: 'reasoning', text: '检查目标路径与边界'}}));
+console.log(JSON.stringify({type: 'item.started', item: {type: 'command_execution', command: 'git status --short'}}));
+console.log(JSON.stringify({type: 'item.completed', item: {type: 'command_execution', command: 'git status --short', exit_code: 0, aggregated_output: 'clean'}}));
 const writeMatch = stdin.match(/MOCK_WRITE:([^\\s]+)/);
 if (writeMatch) {
   const target = path.join(workDir, writeMatch[1]);
   fs.mkdirSync(path.dirname(target), {recursive: true});
   fs.writeFileSync(target, 'written-by-mock-gpt\\n');
+  console.log(JSON.stringify({type: 'item.completed', item: {type: 'file_change', changes: [{kind: 'add', path: writeMatch[1]}]}}));
 }
 const reply = 'MOCK_GPT_OK | args=' + JSON.stringify(args.filter(a => a !== outFile && a !== workDir)) + ' | len=' + stdin.length;
 if (outFile) fs.writeFileSync(outFile, reply + '\\n');
-console.log(JSON.stringify({type: 'thread.started', thread_id: 'thr_mock_123'}));
 console.log(JSON.stringify({type: 'item.completed', item: {type: 'agent_message', text: reply}}));
+console.log(JSON.stringify({type: 'turn.completed', usage: {input_tokens: 120, cached_input_tokens: 40, output_tokens: 30}}));
 `.trim() + '\n');
   return mockFile;
 }
@@ -126,23 +135,18 @@ test('cast.mjs 场景加载、自定义覆盖、防自调、限轮与第二轮�
   const builtin = loadScenes(root);
   assert.deepEqual(builtin.map(s => s.id), ['plan', 'check', 'work', 'review', 'ask']);
 
-  // Project-level custom scene & override
   const customDir = path.join(root, '.work-together', 'scenes');
   fs.mkdirSync(customDir, {recursive: true});
   fs.writeFileSync(path.join(customDir, 'security.md'), '---\nno: 6\nname: 安全审计\naccess: read\neffort: high\nmax_rounds: 1\n---\n只读排查安全风险。\n');
   const withCustom = loadScenes(root);
   assert.ok(withCustom.some(s => s.id === 'security' && s.origin === 'project'));
 
-  // Self-invocation guard
   assert.throws(() => buildCastPlan({root, sceneId: 'ask', task: 'hi', me: 'codex', target: 'codex'}), /不能调用同族/);
   assert.throws(() => buildCastPlan({root, sceneId: 'ask', task: 'hi', me: 'gpt', target: 'codex'}), /不能调用同族/);
-
-  // Round guard
   assert.throws(() => buildCastPlan({root, sceneId: 'review', task: 'check', me: 'gemini', round: 3}), /最多允许 2 轮/);
   assert.throws(() => buildCastPlan({root, sceneId: 'plan', task: 'design', me: 'gemini', round: 2}), /最多允许 1 轮/);
 
-  // Round 2 switches prompt & resume args omit -s / -C
-  const r2 = buildCastPlan({root, sceneId: 'review', task: '已修复 #1', me: 'gemini', round: 2, session: 'thr_1', model: 'gpt-5.4', effort: 'medium'});
+  const r2 = buildCastPlan({root, sceneId: 'review', task: '已修复 #1', me: 'gemini', round: 2, session: 'thr_1', model: 'gpt-5.4', effort: 'medium', approval: 'never'});
   assert.match(r2.prompt, /这一轮只做轻量复核/);
   const resumeArgs = buildCodexArgs(r2, {workDir: root, replyFile: path.join(root, 'reply.md')});
   assert.equal(resumeArgs[0], 'exec');
@@ -153,9 +157,21 @@ test('cast.mjs 场景加载、自定义覆盖、防自调、限轮与第二轮�
   assert.ok(resumeArgs.includes('-m'));
   assert.ok(resumeArgs.includes('gpt-5.4'));
   assert.ok(resumeArgs.includes('model_reasoning_effort=medium'));
+  assert.ok(resumeArgs.includes('approval_policy=never'));
 });
 
-test('cast.mjs 端到端执行：文件归属指纹校验、越界阻断与独立 worktree 隔离', () => {
+test('cast.mjs 实时事件解析：思考、命令、文件变更、工具、待办与报错', () => {
+  assert.match(formatCodexEvent({type: 'thread.started', thread_id: 'abc-1'}).text, /codex:\/\/threads\/abc-1/);
+  assert.match(formatCodexEvent({type: 'item.completed', item: {type: 'reasoning', text: '先检查接口'}}).text, /思考：先检查接口/);
+  assert.match(formatCodexEvent({type: 'item.started', item: {type: 'command_execution', command: 'npm test'}}).text, /执行命令：npm test/);
+  assert.match(formatCodexEvent({type: 'item.completed', item: {type: 'command_execution', command: 'npm test', exit_code: 0, aggregated_output: 'ok'}}).text, /exit=0/);
+  assert.match(formatCodexEvent({type: 'item.completed', item: {type: 'file_change', changes: [{kind: 'update', path: 'src/a.js'}]}}).text, /update:src\/a\.js/);
+  assert.match(formatCodexEvent({type: 'item.completed', item: {type: 'todo_list', items: [{completed: true, text: 'step1'}]}}).text, /\[x\] step1/);
+  assert.match(formatCodexEvent({type: 'turn.completed', usage: {input_tokens: 10, output_tokens: 5}}).text, /输入 10/);
+  assert.match(formatCodexEvent({type: 'error', message: 'Reconnecting 1/5'}).text, /Reconnecting 1\/5/);
+});
+
+test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex://、归属越界检测、worktree 与 open/status/list/watch/detach', async () => {
   const root = makeTempGitRepo();
   const mockDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-mock-')));
   const mockBin = makeMockCodexBin(mockDir);
@@ -164,20 +180,56 @@ test('cast.mjs 端到端执行：文件归属指纹校验、越界阻断与独�
   assert.equal(envInfo.coordinator, 'gemini');
   assert.equal(envInfo.members.find(m => m.id === 'codex').available, true);
 
-  // 1. Allowed file write succeeds
-  const okRun = runCast({
+  // 1. Live streaming + both view (app deeplink + live window via mock opener)
+  const openedUrls = [];
+  const openedWindows = [];
+  const streamed = [];
+  const okRun = await runCast({
     root,
     sceneId: 'work',
     task: '写许可文件 MOCK_WRITE:out/allowed.txt',
     me: 'gemini',
+    view: 'both',
     files: ['out/allowed.txt'],
-    codexBin: mockBin
+    codexBin: mockBin,
+    onProgress: line => streamed.push(line),
+    opener: {
+      openUrl: url => { openedUrls.push(url); return {opened: true, method: 'mock-url', target: url}; },
+      openWindow: (file, title) => { openedWindows.push({file, title}); return {opened: true, method: 'mock-win', target: file}; }
+    }
   });
   assert.equal(okRun.ok, true);
+  assert.equal(okRun.status, 'completed');
   assert.equal(okRun.sessionId, 'thr_mock_123');
+  assert.equal(okRun.deeplink, codexDeeplink('thr_mock_123'));
+  assert.equal(okRun.resumeCommand, 'codex resume thr_mock_123');
+  assert.deepEqual(openedUrls, ['codex://threads/thr_mock_123']);
+  assert.equal(openedWindows.length, 1);
+  assert.equal(okRun.visibility.appOpened, true);
+  assert.equal(okRun.visibility.windowOpened, true);
+  assert.ok(streamed.some(l => l.includes('思考：检查目标路径与边界')));
+  assert.ok(streamed.some(l => l.includes('执行命令：git status --short')));
+  assert.ok(streamed.some(l => l.includes('文件变更：add:out/allowed.txt')));
   assert.deepEqual(okRun.changedFiles, ['out/allowed.txt']);
   assert.deepEqual(okRun.boundaryViolations, []);
-  assert.ok(fs.existsSync(path.join(root, okRun.replyFile)));
+
+  // Verify live files & status/list/open/watch helpers
+  const liveMd = fs.readFileSync(path.join(root, okRun.liveFile), 'utf8');
+  assert.match(liveMd, /codex:\/\/threads\/thr_mock_123/);
+  assert.match(liveMd, /codex resume thr_mock_123/);
+  assert.match(liveMd, /执行时间线/);
+  assert.equal(readRun(root).runId, okRun.runId);
+  assert.equal(listRuns(root).length, 1);
+  const openAppInfo = openRun(root, okRun.runId, {dryRun: true});
+  assert.equal(openAppInfo.mode, 'app');
+  assert.equal(openAppInfo.deeplink, 'codex://threads/thr_mock_123');
+  const openTuiInfo = openRun(root, okRun.runId, {tui: true, dryRun: true, codexBin: mockBin});
+  assert.equal(openTuiInfo.mode, 'tui');
+  assert.equal(openTuiInfo.command, 'codex resume thr_mock_123');
+  let watched = '';
+  const watchFinal = await watchRun(root, okRun.runId, {pollMs: 50, out: t => { watched += t; }});
+  assert.equal(watchFinal.status, 'completed');
+  assert.match(watched, /会话已启动：thr_mock_123/);
 
   // 2. Out-of-scope file write is caught and CLI exits with code 2
   let caughtCode = 0;
@@ -186,10 +238,11 @@ test('cast.mjs 端到端执行：文件归属指纹校验、越界阻断与独�
     execFileSync(process.execPath, [
       castScript, 'run', 'work',
       '--me', 'gemini',
+      '--no-open',
       '--files', 'out/allowed.txt',
       '--task', '越界写入 MOCK_WRITE:out/forbidden.txt',
       '--json'
-    ], {cwd: root, encoding: 'utf8', env: {...process.env, WT_CAST_CODEX_BIN: mockBin}});
+    ], {cwd: root, encoding: 'utf8', env: {...process.env, WT_CAST_CODEX_BIN: mockBin, WT_CAST_NO_OPEN: '1'}});
   } catch (error) {
     caughtCode = error.status;
     caughtOut = String(error.stdout || '');
@@ -197,17 +250,17 @@ test('cast.mjs 端到端执行：文件归属指纹校验、越界阻断与独�
   assert.equal(caughtCode, 2);
   const parsed = JSON.parse(caughtOut);
   assert.equal(parsed.ok, false);
+  assert.equal(parsed.status, 'boundary_violation');
   assert.deepEqual(parsed.boundaryViolations, ['out/forbidden.txt']);
-
-  // Clean out/forbidden.txt before worktree test
   fs.unlinkSync(path.join(root, 'out/forbidden.txt'));
 
   // 3. Worktree isolation writes inside cast worktree without touching main worktree
-  const wtRun = runCast({
+  const wtRun = await runCast({
     root,
     sceneId: 'work',
     task: '隔离写文件 MOCK_WRITE:out/isolated.txt',
     me: 'gemini',
+    view: 'none',
     files: ['out/isolated.txt'],
     worktree: true,
     codexBin: mockBin
@@ -217,4 +270,21 @@ test('cast.mjs 端到端执行：文件归属指纹校验、越界阻断与独�
   assert.ok(wtRun.worktree?.branch?.startsWith('wt/cast-'));
   assert.equal(fs.existsSync(path.join(root, 'out/isolated.txt')), false);
   assert.equal(fs.existsSync(path.join(wtRun.worktree.path, 'out/isolated.txt')), true);
+
+  // 4. Detached run + watch until completion
+  const detachedOut = execFileSync(process.execPath, [
+    castScript, 'run', 'ask',
+    '--me', 'gemini',
+    '--no-open',
+    '--detach',
+    '--task', '后台快问测试'
+  ], {cwd: root, encoding: 'utf8', env: {...process.env, WT_CAST_CODEX_BIN: mockBin, WT_CAST_NO_OPEN: '1'}});
+  const detached = JSON.parse(detachedOut);
+  assert.equal(detached.detached, true);
+  assert.ok(detached.runId);
+  let detachedLog = '';
+  const finishedDetached = await watchRun(root, detached.runId, {pollMs: 100, out: t => { detachedLog += t; }});
+  assert.equal(finishedDetached.status, 'completed');
+  assert.equal(finishedDetached.sessionId, 'thr_mock_123');
+  assert.match(detachedLog, /执行完成/);
 });

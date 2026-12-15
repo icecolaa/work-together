@@ -3,15 +3,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {spawnSync, execFileSync} from 'node:child_process';
+import {spawn, spawnSync, execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {fingerprint, boundaryChanges, ownedPath, atomicJson} from './core.mjs';
 import {EXECUTOR_ORDER, normalizeCoordinator, family, coordinatorLabel} from './executors.mjs';
 
-const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const THIS_FILE = fileURLToPath(import.meta.url);
+const SKILL_DIR = path.resolve(path.dirname(THIS_FILE), '..');
 const BUILTIN_SCENES_DIR = path.join(SKILL_DIR, 'scenes');
 const ROUND2_MARKER = /^===\s*再来一轮\s*===$/m;
 const VALID_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const VALID_VIEWS = ['auto', 'app', 'window', 'both', 'none'];
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'boundary_violation']);
 
 export function parseSceneMarkdown(id, raw, sourcePath) {
   const normalized = raw.replace(/\r\n/g, '\n');
@@ -80,27 +83,33 @@ function quoteWinCmd(arg) {
   return s;
 }
 
+function resolveSpawnSpec(bin, args) {
+  if (/\.(m?js|cjs)$/i.test(bin)) {
+    return {cmd: process.execPath, spawnArgs: [bin, ...args], extraOpts: {}};
+  }
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
+    const commandLine = '"' + [bin, ...args].map(quoteWinCmd).join(' ') + '"';
+    return {
+      cmd: process.env.ComSpec || 'cmd.exe',
+      spawnArgs: ['/d', '/s', '/c', commandLine],
+      extraOpts: {windowsVerbatimArguments: true}
+    };
+  }
+  return {cmd: bin, spawnArgs: args, extraOpts: {}};
+}
+
 export function spawnCli(bin, args, {cwd, input, timeoutMs = 600000, env} = {}) {
-  const options = {
+  const {cmd, spawnArgs, extraOpts} = resolveSpawnSpec(bin, args);
+  return spawnSync(cmd, spawnArgs, {
     cwd,
     input,
     encoding: 'utf8',
     timeout: timeoutMs,
     windowsHide: true,
     maxBuffer: 16 * 1024 * 1024,
-    env: env || process.env
-  };
-  if (/\.(m?js|cjs)$/i.test(bin)) {
-    return spawnSync(process.execPath, [bin, ...args], options);
-  }
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin)) {
-    const commandLine = '"' + [bin, ...args].map(quoteWinCmd).join(' ') + '"';
-    return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', commandLine], {
-      ...options,
-      windowsVerbatimArguments: true
-    });
-  }
-  return spawnSync(bin, args, options);
+    env: env || process.env,
+    ...extraOpts
+  });
 }
 
 export function resolveCodexBin(explicitBin) {
@@ -110,24 +119,46 @@ export function resolveCodexBin(explicitBin) {
     if (fs.existsSync(resolved)) return resolved;
     return configured;
   }
+  // Prefer direct native codex.exe from Windows shim cache when present,
+  // avoiding cmd.exe quoting overhead and ensuring clean stdin EOF delivery.
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    const shimCache = path.join(process.env.LOCALAPPDATA, 'codex-shim', 'codex-path.txt');
+    if (fs.existsSync(shimCache)) {
+      const exePath = fs.readFileSync(shimCache, 'utf8').trim();
+      if (exePath && fs.existsSync(exePath)) return exePath;
+    }
+  }
   const finder = process.platform === 'win32' ? 'where.exe' : 'which';
   const res = spawnSync(finder, ['codex'], {encoding: 'utf8', windowsHide: true, timeout: 5000});
   if (res.status !== 0 || !res.stdout) return null;
   const lines = res.stdout.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   if (process.platform === 'win32') {
-    return lines.find(l => /\.(exe|cmd|bat)$/i.test(l)) || lines[0] || null;
+    return lines.find(l => /\.exe$/i.test(l)) || lines.find(l => /\.(cmd|bat)$/i.test(l)) || lines[0] || null;
   }
   return lines[0] || null;
 }
 
+export function hasCodexDesktopProtocol() {
+  if (process.platform === 'win32') {
+    const res = spawnSync('reg', ['query', 'HKCR\\codex'], {encoding: 'utf8', windowsHide: true, timeout: 3000});
+    if (res.status === 0) return true;
+    const hkcu = spawnSync('reg', ['query', 'HKCU\\Software\\Classes\\codex'], {encoding: 'utf8', windowsHide: true, timeout: 3000});
+    return hkcu.status === 0;
+  }
+  if (process.platform === 'darwin') {
+    return fs.existsSync('/Applications/Codex.app') || fs.existsSync('/Applications/ChatGPT.app');
+  }
+  return false;
+}
+
 export function probeCodex(explicitBin) {
   const bin = resolveCodexBin(explicitBin);
-  if (!bin) return {available: false, bin: null, version: null, error: '未在 PATH 中找到 codex CLI'};
+  if (!bin) return {available: false, bin: null, version: null, desktopProtocol: false, error: '未在 PATH 中找到 codex CLI'};
   const res = spawnCli(bin, ['--version'], {timeoutMs: 10000});
-  if (res.error) return {available: false, bin, version: null, error: res.error.message};
+  if (res.error) return {available: false, bin, version: null, desktopProtocol: hasCodexDesktopProtocol(), error: res.error.message};
   const version = (res.stdout || res.stderr || '').trim().split(/\r?\n/)[0] || null;
-  if (res.status !== 0) return {available: false, bin, version, error: (res.stderr || res.stdout || `exit ${res.status}`).trim()};
-  return {available: true, bin, version, error: null};
+  if (res.status !== 0) return {available: false, bin, version, desktopProtocol: hasCodexDesktopProtocol(), error: (res.stderr || res.stdout || `exit ${res.status}`).trim()};
+  return {available: true, bin, version, desktopProtocol: hasCodexDesktopProtocol(), error: null};
 }
 
 function safeGit(cwd, gitArgs) {
@@ -165,6 +196,81 @@ export function collectDiffContext(cwd, {base, commit, maxChars = 24000} = {}) {
   return parts.length ? parts.join('\n\n') : '当前工作区相对 HEAD 暂无已跟踪变更（如有未跟踪文件，请先查看工作区）。';
 }
 
+export function codexDeeplink(sessionId) {
+  return sessionId ? `codex://threads/${sessionId}` : null;
+}
+
+function clipText(value, max = 180) {
+  const clean = String(value || '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? clean.slice(0, max - 1) + '…' : clean;
+}
+
+export function formatCodexEvent(event) {
+  if (!event || typeof event !== 'object') return null;
+  const type = event.type || '';
+  if (type === 'thread.started') {
+    const id = event.thread_id || event.session_id;
+    return {kind: 'session', sessionId: id || null, text: `会话已启动：${id || '(未知)'}${id ? ` | ${codexDeeplink(id)}` : ''}`};
+  }
+  if (type === 'turn.started') return {kind: 'turn', text: '回合开始，Codex 正在读取上下文并规划…'};
+  if (type === 'turn.completed') {
+    const u = event.usage;
+    const usageText = u ? `（输入 ${u.input_tokens ?? '?'} / 缓存 ${u.cached_input_tokens ?? 0} / 输出 ${u.output_tokens ?? '?'} tokens）` : '';
+    return {kind: 'turn_done', text: `回合完成${usageText}`};
+  }
+  if (type === 'turn.failed' || type === 'error') {
+    return {kind: 'error', text: `异常/重连：${clipText(event.message || event.error?.message || JSON.stringify(event), 240)}`};
+  }
+  const item = event.item;
+  if (item && typeof item === 'object') {
+    const itemType = item.type || '';
+    const isStart = type === 'item.started';
+    const isDone = type === 'item.completed';
+    if (itemType === 'reasoning') {
+      const text = clipText(item.text || item.summary || '', 220);
+      if (!text) return null;
+      return {kind: 'reasoning', text: `思考：${text}`};
+    }
+    if (itemType === 'command_execution') {
+      const cmd = clipText(item.command || '', 160);
+      if (isStart) return {kind: 'command_start', text: `执行命令：${cmd}`};
+      if (isDone) {
+        const exit = item.exit_code !== undefined ? `exit=${item.exit_code}` : item.status || 'done';
+        const tail = item.aggregated_output ? ` | 输出：${clipText(item.aggregated_output, 140)}` : '';
+        return {kind: 'command_done', text: `命令结束 (${exit})：${cmd}${tail}`};
+      }
+      return null;
+    }
+    if (itemType === 'file_change') {
+      const paths = Array.isArray(item.changes)
+        ? item.changes.map(c => `${c.kind || 'edit'}:${c.path}`).join(', ')
+        : clipText(item.path || JSON.stringify(item), 180);
+      return {kind: 'file_change', text: `文件变更：${paths}`};
+    }
+    if (itemType === 'mcp_tool_call' || itemType === 'tool_call') {
+      const name = [item.server, item.tool || item.name].filter(Boolean).join('.');
+      return {kind: 'tool', text: `${isStart ? '调用工具' : '工具完成'}：${name || 'tool'}${item.status ? ` (${item.status})` : ''}`};
+    }
+    if (itemType === 'web_search') {
+      return {kind: 'search', text: `联网搜索：${clipText(item.query || '', 160)}`};
+    }
+    if (itemType === 'todo_list' && Array.isArray(item.items)) {
+      const summary = item.items.map(i => `${i.completed ? '[x]' : '[ ]'} ${i.text}`).join(' ; ');
+      return {kind: 'todo', text: `待办进度：${clipText(summary, 240)}`};
+    }
+    if (itemType === 'agent_message' && typeof item.text === 'string') {
+      return {kind: 'message', messageText: item.text, text: `阶段回复：${clipText(item.text, 220)}`};
+    }
+  }
+  if (type === 'agent_message' && typeof event.text === 'string') {
+    return {kind: 'message', messageText: event.text, text: `阶段回复：${clipText(event.text, 220)}`};
+  }
+  if (event.msg?.type === 'agent_message' && typeof event.msg.message === 'string') {
+    return {kind: 'message', messageText: event.msg.message, text: `阶段回复：${clipText(event.msg.message, 220)}`};
+  }
+  return null;
+}
+
 export function extractCodexOutput(stdout, replyFile) {
   let sessionId = null;
   const agentMessages = [];
@@ -188,6 +294,89 @@ export function extractCodexOutput(stdout, replyFile) {
   return {sessionId, reply};
 }
 
+export function renderLiveMarkdown(state) {
+  const lines = [
+    `# Codex 实时执行过程：${state.sceneName}（${state.scene}）`,
+    '',
+    `- Run ID：\`${state.runId}\` · 状态：**${state.status}** · 轮次：${state.round}/${state.maxRounds}`,
+    `- 统筹方：${coordinatorLabel(state.coordinator)}（${state.coordinator}） · 执行方：GPT（codex CLI） · 沙箱：\`${state.sandbox}\``,
+    `- 工作目录：\`${state.workDir}\`${state.worktree?.branch ? ` · 分支：\`${state.worktree.branch}\`` : ''}`,
+    `- Codex 会话 ID：${state.sessionId ? `\`${state.sessionId}\`` : '等待创建…'}`,
+    `- Codex 桌面端直达：${state.deeplink ? state.deeplink : '等待会话 ID…'}`,
+    `- 交互终端接管：${state.sessionId ? `\`codex resume ${state.sessionId}\`` : '等待会话 ID…'}`,
+    `- 更新时间：${state.updatedAt || state.startedAt}`,
+    ''
+  ];
+  if (state.error) lines.push(`> 异常：${state.error}`, '');
+  if (state.boundaryViolations?.length) lines.push(`> 越界告警：${state.boundaryViolations.join(', ')}`, '');
+  lines.push('## 执行时间线', '');
+  if (state.recentSteps?.length) {
+    for (const step of state.recentSteps) lines.push(`- ${step}`);
+  } else {
+    lines.push('- 正在等待 Codex 输出首个事件…');
+  }
+  lines.push('');
+  return lines.join('\n');
+}
+
+export function openUrlInOs(url) {
+  if (process.platform === 'win32') {
+    const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', '""', url], {
+      detached: true, stdio: 'ignore', windowsHide: true
+    });
+    child.unref();
+    return {opened: true, method: 'windows-start', target: url};
+  }
+  if (process.platform === 'darwin') {
+    const child = spawn('open', [url], {detached: true, stdio: 'ignore'});
+    child.unref();
+    return {opened: true, method: 'macos-open', target: url};
+  }
+  const child = spawn('xdg-open', [url], {detached: true, stdio: 'ignore'});
+  child.unref();
+  return {opened: true, method: 'xdg-open', target: url};
+}
+
+export function openLiveMonitorWindow(progressFile, title) {
+  if (process.platform === 'win32') {
+    const escapedPath = progressFile.replace(/'/g, "''");
+    const escapedTitle = String(title || 'Work Together · Codex 实时过程').replace(/'/g, "''");
+    const psScript = [
+      `$Host.UI.RawUI.WindowTitle = '${escapedTitle}'`,
+      `Write-Host '=== ${escapedTitle} ===' -ForegroundColor Cyan`,
+      `Write-Host '日志文件: ${escapedPath}' -ForegroundColor DarkGray`,
+      `while (-not (Test-Path -LiteralPath '${escapedPath}')) { Start-Sleep -Milliseconds 200 }`,
+      `Get-Content -LiteralPath '${escapedPath}' -Encoding UTF8 -Wait`
+    ].join('; ');
+    const child = spawn('powershell.exe', ['-NoProfile', '-NoExit', '-Command', psScript], {
+      detached: true, stdio: 'ignore', windowsHide: false
+    });
+    child.unref();
+    return {opened: true, method: 'powershell-window', target: progressFile};
+  }
+  return {opened: false, method: 'unsupported-platform', target: progressFile, reason: '非 Windows 平台请直接运行 node scripts/cast.mjs watch'};
+}
+
+export function openCodexTuiWindow({codexBin, sessionId, workDir, title}) {
+  if (!sessionId) throw Error('尚未获得 Codex sessionId，无法打开交互终端');
+  if (process.platform === 'win32') {
+    const escapedBin = codexBin.replace(/'/g, "''");
+    const escapedDir = workDir.replace(/'/g, "''");
+    const escapedTitle = String(title || `Codex Session ${sessionId}`).replace(/'/g, "''");
+    const psScript = [
+      `$Host.UI.RawUI.WindowTitle = '${escapedTitle}'`,
+      `Set-Location -LiteralPath '${escapedDir}'`,
+      `& '${escapedBin}' resume '${sessionId}'`
+    ].join('; ');
+    const child = spawn('powershell.exe', ['-NoProfile', '-NoExit', '-Command', psScript], {
+      detached: true, stdio: 'ignore', windowsHide: false
+    });
+    child.unref();
+    return {opened: true, method: 'powershell-codex-tui', command: `codex resume ${sessionId}`};
+  }
+  return {opened: false, method: 'manual-command', command: `codex resume ${sessionId}`};
+}
+
 export function buildCastPlan({
   root,
   sceneId,
@@ -203,7 +392,9 @@ export function buildCastPlan({
   diff = false,
   base,
   commit,
-  sandboxOverride
+  sandboxOverride,
+  view = 'auto',
+  approval
 }) {
   const resolvedRoot = fs.realpathSync(root);
   const scenes = loadScenes(resolvedRoot);
@@ -229,6 +420,9 @@ export function buildCastPlan({
   if (finalEffort && !VALID_EFFORTS.includes(finalEffort)) {
     throw Error(`effort 必须为 ${VALID_EFFORTS.join(' / ')}`);
   }
+  if (!VALID_VIEWS.includes(view)) {
+    throw Error(`view 必须为 ${VALID_VIEWS.join(' / ')}`);
+  }
 
   const sandbox = sandboxOverride || (scene.access === 'write' ? 'workspace-write' : 'read-only');
   if (!['read-only', 'workspace-write', 'danger-full-access'].includes(sandbox)) {
@@ -236,6 +430,9 @@ export function buildCastPlan({
   }
   if (scene.access === 'read' && sandbox !== 'read-only' && !sandboxOverride) {
     throw Error(`只读场景 ${scene.id} 必须使用 read-only 沙箱`);
+  }
+  if (approval && !['never', 'on-request', 'auto-review'].includes(approval)) {
+    throw Error('approval 必须为 never / on-request / auto-review');
   }
 
   const ownedFiles = files.filter(Boolean);
@@ -272,6 +469,8 @@ export function buildCastPlan({
     round,
     session: session || null,
     sandbox,
+    approval: approval || null,
+    view,
     files: ownedFiles,
     worktree: Boolean(worktree),
     base: base || null,
@@ -286,24 +485,42 @@ export function buildCodexArgs(plan, {workDir, replyFile}) {
     args.push('resume');
     if (plan.model) args.push('-m', plan.model);
     if (plan.effort) args.push('-c', `model_reasoning_effort=${plan.effort}`);
+    if (plan.approval === 'never') args.push('-c', 'approval_policy=never');
+    else if (plan.approval === 'auto-review') args.push('-c', 'approvals_reviewer=auto_review');
     args.push('--skip-git-repo-check', '--json', '-o', replyFile, plan.session, '-');
     return args;
   }
   args.push('-s', plan.sandbox, '-C', workDir, '--skip-git-repo-check', '--json', '-o', replyFile);
   if (plan.model) args.push('-m', plan.model);
   if (plan.effort) args.push('-c', `model_reasoning_effort=${plan.effort}`);
+  if (plan.approval === 'never') args.push('-c', 'approval_policy=never');
+  else if (plan.approval === 'auto-review') args.push('--approve-for-me');
   args.push('-');
   return args;
 }
 
-export function runCast(options) {
+function shouldSkipAutoUi(options) {
+  return Boolean(options.noOpen || process.env.WT_CAST_NO_OPEN === '1' || process.env.CI === '1');
+}
+
+function formatClock(date = new Date()) {
+  return date.toTimeString().slice(0, 8);
+}
+
+export async function runCast(options) {
   const plan = buildCastPlan(options);
-  const runId = `${plan.scene.id}-r${plan.round}-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`;
-  const castDir = path.join(plan.root, '.work-together', 'cast', runId);
+  const runId = options.runId || `${plan.scene.id}-r${plan.round}-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`;
+  const castRoot = path.join(plan.root, '.work-together', 'cast');
+  const castDir = path.join(castRoot, runId);
   const promptFile = path.join(castDir, 'prompt.md');
   const replyFile = path.join(castDir, 'reply.md');
   const eventsFile = path.join(castDir, 'events.jsonl');
+  const stderrFile = path.join(castDir, 'stderr.log');
+  const progressFile = path.join(castDir, 'progress.log');
+  const liveFile = path.join(castDir, 'LIVE.md');
+  const stateFile = path.join(castDir, 'state.json');
   const metaFile = path.join(castDir, 'meta.json');
+  const latestFile = path.join(castRoot, 'latest.json');
 
   let workDir = plan.root;
   let worktreeInfo = null;
@@ -323,6 +540,7 @@ export function runCast(options) {
       model: plan.model,
       effort: plan.effort,
       sandbox: plan.sandbox,
+      view: plan.view,
       files: plan.files,
       worktree: plan.worktree,
       codexArgs: previewArgs,
@@ -350,22 +568,193 @@ export function runCast(options) {
   }
 
   fs.writeFileSync(promptFile, plan.prompt, 'utf8');
+  fs.writeFileSync(progressFile, '', 'utf8');
+  fs.writeFileSync(eventsFile, '', 'utf8');
+
   const shouldCheckBoundary = plan.files.length > 0 && plan.sandbox !== 'read-only';
   const before = shouldCheckBoundary ? fingerprint(workDir) : null;
-
   const codexArgs = buildCodexArgs(plan, {workDir, replyFile});
-  const started = Date.now();
-  const res = spawnCli(probe.bin, codexArgs, {
-    cwd: workDir,
-    input: plan.prompt,
-    timeoutMs: options.timeoutMs || 600000
+  const startedAt = new Date().toISOString();
+  const startedMs = Date.now();
+
+  const liveState = {
+    runId,
+    status: 'starting',
+    pid: null,
+    scene: plan.scene.id,
+    sceneName: plan.scene.name,
+    round: plan.round,
+    maxRounds: plan.scene.maxRounds,
+    coordinator: plan.coordinator,
+    target: plan.target,
+    model: plan.model,
+    effort: plan.effort,
+    sandbox: plan.sandbox,
+    view: plan.view,
+    workDir,
+    worktree: worktreeInfo,
+    sessionId: plan.session || null,
+    deeplink: codexDeeplink(plan.session),
+    startedAt,
+    updatedAt: startedAt,
+    stepsCount: 0,
+    lastStep: null,
+    recentSteps: [],
+    visibility: {mode: plan.view, appOpened: false, windowOpened: false},
+    promptFile: path.relative(plan.root, promptFile),
+    replyFile: path.relative(plan.root, replyFile),
+    progressFile: path.relative(plan.root, progressFile),
+    liveFile: path.relative(plan.root, liveFile),
+    stateFile: path.relative(plan.root, stateFile),
+    metaFile: path.relative(plan.root, metaFile)
+  };
+
+  const persistLive = () => {
+    liveState.updatedAt = new Date().toISOString();
+    atomicJson(stateFile, liveState);
+    atomicJson(latestFile, {runId, scene: liveState.scene, status: liveState.status, sessionId: liveState.sessionId, deeplink: liveState.deeplink, updatedAt: liveState.updatedAt});
+    fs.writeFileSync(liveFile, renderLiveMarkdown(liveState), 'utf8');
+  };
+
+  const emitProgress = (line) => {
+    const stamped = `[${formatClock()}] ${line}`;
+    fs.appendFileSync(progressFile, stamped + '\n', 'utf8');
+    liveState.stepsCount++;
+    liveState.lastStep = stamped;
+    liveState.recentSteps.push(stamped);
+    if (liveState.recentSteps.length > 80) liveState.recentSteps.shift();
+    if (options.onProgress) options.onProgress(stamped, liveState);
+    else if (options.stream) process.stderr.write(`[cast:${plan.scene.id}] ${stamped}\n`);
+    persistLive();
+  };
+
+  const opener = options.opener || {openUrl: openUrlInOs, openWindow: openLiveMonitorWindow};
+  const allowUi = plan.view !== 'none' && (!shouldSkipAutoUi(options) || Boolean(options.opener));
+  const wantWindow = allowUi && (plan.view === 'window' || plan.view === 'both');
+  const wantApp = allowUi && (plan.view === 'app' || plan.view === 'both' || (plan.view === 'auto' && (probe.desktopProtocol || Boolean(options.opener))));
+
+  emitProgress(`启动 Codex（场景：${plan.scene.name} 第 ${plan.round}/${plan.maxRounds} 轮 | 沙箱：${plan.sandbox} | 目录：${workDir}）`);
+  if (wantWindow) {
+    try {
+      const winRes = opener.openWindow(progressFile, `[Work Together · Codex] ${plan.scene.name} (${runId})`);
+      liveState.visibility.windowOpened = Boolean(winRes?.opened);
+      liveState.visibility.window = winRes;
+      persistLive();
+    } catch (error) {
+      liveState.visibility.windowError = error.message;
+      persistLive();
+    }
+  }
+
+  const maybeOpenDesktopApp = (sessionId) => {
+    if (!sessionId || liveState.visibility.appOpened || !wantApp) return;
+    const link = codexDeeplink(sessionId);
+    try {
+      const res = opener.openUrl(link);
+      liveState.visibility.appOpened = Boolean(res?.opened);
+      liveState.visibility.app = res;
+      liveState.visibility.openedAt = new Date().toISOString();
+      emitProgress(`已拉起 Codex 桌面端会话：${link}`);
+    } catch (error) {
+      liveState.visibility.appError = error.message;
+      persistLive();
+    }
+  };
+
+  if (plan.session) maybeOpenDesktopApp(plan.session);
+
+  const {cmd, spawnArgs, extraOpts} = resolveSpawnSpec(probe.bin, codexArgs);
+  const execResult = await new Promise((resolve) => {
+    let stdoutAll = '';
+    let stderrAll = '';
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    let timedOut = false;
+    const child = spawn(cmd, spawnArgs, {
+      cwd: workDir,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+      env: options.env || process.env,
+      ...extraOpts
+    });
+    liveState.pid = child.pid;
+    liveState.status = 'running';
+    persistLive();
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      emitProgress(`执行超时（${Math.round((options.timeoutMs || 600000) / 1000)}s），正在终止子进程…`);
+      try { child.kill(); } catch {}
+    }, options.timeoutMs || 600000);
+
+    const handleJsonLine = (rawLine) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed) return;
+      fs.appendFileSync(eventsFile, rawLine + '\n', 'utf8');
+      if (!trimmed.startsWith('{')) return;
+      try {
+        const evt = JSON.parse(trimmed);
+        const sid = evt.thread_id || evt.session_id || evt.session?.id;
+        if (sid && !liveState.sessionId) {
+          liveState.sessionId = sid;
+          liveState.deeplink = codexDeeplink(sid);
+        }
+        const formatted = formatCodexEvent(evt);
+        if (formatted) emitProgress(formatted.text);
+        if (sid) maybeOpenDesktopApp(sid);
+      } catch {}
+    };
+
+    const handleStderrLine = (rawLine) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed) return;
+      fs.appendFileSync(stderrFile, rawLine + '\n', 'utf8');
+      if (/^(WARNING:|ERROR\b|error:)/i.test(trimmed)) {
+        emitProgress(`Codex 提示：${clipText(trimmed, 220)}`);
+      }
+    };
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => {
+      stdoutAll += chunk;
+      stdoutBuf += chunk;
+      const lines = stdoutBuf.split(/\r?\n/);
+      stdoutBuf = lines.pop();
+      for (const l of lines) handleJsonLine(l);
+    });
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', chunk => {
+      stderrAll += chunk;
+      stderrBuf += chunk;
+      const lines = stderrBuf.split(/\r?\n/);
+      stderrBuf = lines.pop();
+      for (const l of lines) handleStderrLine(l);
+    });
+
+    child.on('error', err => {
+      clearTimeout(timer);
+      resolve({status: null, error: err, stdout: stdoutAll, stderr: stderrAll});
+    });
+
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (stdoutBuf.trim()) handleJsonLine(stdoutBuf);
+      if (stderrBuf.trim()) handleStderrLine(stderrBuf);
+      resolve({
+        status: code,
+        error: timedOut ? Error(`codex 执行超时（>${options.timeoutMs || 600000}ms）`) : null,
+        stdout: stdoutAll,
+        stderr: stderrAll
+      });
+    });
+
+    child.stdin.end(plan.prompt);
   });
-  const durationMs = Date.now() - started;
 
-  if (res.stdout) fs.writeFileSync(eventsFile, res.stdout, 'utf8');
-  if (res.stderr) fs.writeFileSync(path.join(castDir, 'stderr.log'), res.stderr, 'utf8');
-
-  const {sessionId, reply} = extractCodexOutput(res.stdout, replyFile);
+  const durationMs = Date.now() - startedMs;
+  const {sessionId: extractedSid, reply} = extractCodexOutput(execResult.stdout, replyFile);
+  const finalSessionId = liveState.sessionId || extractedSid || plan.session || null;
   if (reply && !fs.existsSync(replyFile)) fs.writeFileSync(replyFile, reply + '\n', 'utf8');
 
   let changedFiles = [];
@@ -376,11 +765,30 @@ export function runCast(options) {
     boundaryViolations = boundaryChanges(before, after, [{files: plan.files}], workDir).sort();
   }
 
-  const ok = !res.error && res.status === 0 && boundaryViolations.length === 0;
+  const ok = !execResult.error && execResult.status === 0 && boundaryViolations.length === 0;
+  const finalStatus = boundaryViolations.length ? 'boundary_violation' : ok ? 'completed' : 'failed';
+  const finalError = execResult.error
+    ? execResult.error.message
+    : execResult.status !== 0
+      ? (execResult.stderr || execResult.stdout || `codex exited with ${execResult.status}`).trim().slice(-2000)
+      : boundaryViolations.length
+        ? `存在归属清单外变更：${boundaryViolations.join(', ')}`
+        : null;
+
+  liveState.status = finalStatus;
+  liveState.sessionId = finalSessionId;
+  liveState.deeplink = codexDeeplink(finalSessionId);
+  liveState.durationMs = durationMs;
+  liveState.changedFiles = changedFiles;
+  liveState.boundaryViolations = boundaryViolations;
+  liveState.error = finalError;
+  emitProgress(ok ? `执行完成（耗时 ${durationMs}ms）` : `执行结束但未通过（${finalStatus}）：${clipText(finalError || '', 200)}`);
+
   const result = {
     ok,
-    exitCode: res.status,
-    error: res.error ? res.error.message : res.status !== 0 ? (res.stderr || res.stdout || `codex exited with ${res.status}`).trim().slice(-2000) : boundaryViolations.length ? `存在归属清单外变更：${boundaryViolations.join(', ')}` : null,
+    status: finalStatus,
+    exitCode: execResult.status,
+    error: finalError,
     runId,
     scene: plan.scene.id,
     sceneName: plan.scene.name,
@@ -391,12 +799,20 @@ export function runCast(options) {
     model: plan.model,
     effort: plan.effort,
     sandbox: plan.sandbox,
+    view: plan.view,
     workDir,
     worktree: worktreeInfo,
-    sessionId,
+    sessionId: finalSessionId,
+    deeplink: codexDeeplink(finalSessionId),
+    resumeCommand: finalSessionId ? `codex resume ${finalSessionId}` : null,
+    visibility: liveState.visibility,
     durationMs,
+    stepsCount: liveState.stepsCount,
     promptFile: path.relative(plan.root, promptFile),
     replyFile: path.relative(plan.root, replyFile),
+    progressFile: path.relative(plan.root, progressFile),
+    liveFile: path.relative(plan.root, liveFile),
+    stateFile: path.relative(plan.root, stateFile),
     metaFile: path.relative(plan.root, metaFile),
     changedFiles,
     boundaryViolations,
@@ -407,6 +823,165 @@ export function runCast(options) {
   return result;
 }
 
+export function listRuns(root, limit = 15) {
+  const castRoot = path.join(fs.realpathSync(root), '.work-together', 'cast');
+  if (!fs.existsSync(castRoot)) return [];
+  const rows = [];
+  for (const entry of fs.readdirSync(castRoot, {withFileTypes: true})) {
+    if (!entry.isDirectory()) continue;
+    const dir = path.join(castRoot, entry.name);
+    const stateFile = path.join(dir, 'state.json');
+    const metaFile = path.join(dir, 'meta.json');
+    const source = fs.existsSync(stateFile) ? stateFile : fs.existsSync(metaFile) ? metaFile : null;
+    if (!source) continue;
+    try {
+      const data = JSON.parse(fs.readFileSync(source, 'utf8'));
+      rows.push({
+        runId: data.runId || entry.name,
+        scene: data.scene,
+        sceneName: data.sceneName,
+        status: data.status || (data.ok ? 'completed' : 'failed'),
+        sessionId: data.sessionId || null,
+        deeplink: data.deeplink || codexDeeplink(data.sessionId),
+        startedAt: data.startedAt || data.updatedAt || null,
+        updatedAt: data.updatedAt || null,
+        stepsCount: data.stepsCount || 0,
+        lastStep: data.lastStep || null,
+        liveFile: data.liveFile || path.relative(fs.realpathSync(root), path.join(dir, 'LIVE.md'))
+      });
+    } catch {}
+  }
+  return rows.sort((a, b) => String(b.updatedAt || b.runId).localeCompare(String(a.updatedAt || a.runId))).slice(0, limit);
+}
+
+export function readRun(root, runId) {
+  const resolvedRoot = fs.realpathSync(root);
+  const castRoot = path.join(resolvedRoot, '.work-together', 'cast');
+  let id = runId;
+  if (!id) {
+    const latestFile = path.join(castRoot, 'latest.json');
+    if (fs.existsSync(latestFile)) id = JSON.parse(fs.readFileSync(latestFile, 'utf8')).runId;
+    else id = listRuns(resolvedRoot, 1)[0]?.runId;
+  }
+  if (!id) throw Error('当前项目还没有 cast 运行记录');
+  const dir = path.join(castRoot, id);
+  const stateFile = path.join(dir, 'state.json');
+  const metaFile = path.join(dir, 'meta.json');
+  if (!fs.existsSync(stateFile) && !fs.existsSync(metaFile)) throw Error(`找不到 cast 运行记录：${id}`);
+  const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, 'utf8')) : {};
+  const meta = fs.existsSync(metaFile) ? JSON.parse(fs.readFileSync(metaFile, 'utf8')) : {};
+  return {
+    ...state,
+    ...meta,
+    runId: id,
+    dir,
+    deeplink: meta.deeplink || state.deeplink || codexDeeplink(meta.sessionId || state.sessionId),
+    resumeCommand: (meta.sessionId || state.sessionId) ? `codex resume ${meta.sessionId || state.sessionId}` : null,
+    progressAbs: path.join(dir, 'progress.log'),
+    liveAbs: path.join(dir, 'LIVE.md')
+  };
+}
+
+export function openRun(root, runId, {tui = false, appDir = false, window = false, dryRun = false, codexBin, opener} = {}) {
+  const run = readRun(root, runId);
+  const ops = opener || {openUrl: openUrlInOs, openWindow: openLiveMonitorWindow, openTui: openCodexTuiWindow};
+  if (window) {
+    const info = dryRun ? {opened: false, dryRun: true, target: run.progressAbs} : ops.openWindow(run.progressAbs, `[Work Together · Codex] ${run.sceneName || run.scene} (${run.runId})`);
+    return {runId: run.runId, mode: 'window', progressFile: run.progressAbs, liveFile: run.liveAbs, ...info};
+  }
+  if (tui) {
+    if (!run.sessionId) throw Error('尚未获得 Codex sessionId，无法打开交互终端');
+    const bin = resolveCodexBin(codexBin);
+    if (!bin) throw Error('未找到 codex CLI，无法启动交互终端');
+    const info = dryRun ? {opened: false, dryRun: true, command: run.resumeCommand} : ops.openTui({codexBin: bin, sessionId: run.sessionId, workDir: run.workDir || root, title: `Codex ${run.runId}`});
+    return {runId: run.runId, mode: 'tui', sessionId: run.sessionId, ...info};
+  }
+  if (appDir || !run.deeplink) {
+    const bin = resolveCodexBin(codexBin);
+    if (!bin) throw Error('未找到 codex CLI，且当前运行尚未生成 sessionId');
+    if (!dryRun) {
+      const {cmd, spawnArgs, extraOpts} = resolveSpawnSpec(bin, ['app', run.workDir || root]);
+      const child = spawn(cmd, spawnArgs, {detached: true, stdio: 'ignore', windowsHide: true, ...extraOpts});
+      child.unref();
+    }
+    return {runId: run.runId, mode: 'app-dir', workDir: run.workDir || root, opened: !dryRun, dryRun};
+  }
+  const info = dryRun ? {opened: false, dryRun: true, target: run.deeplink} : ops.openUrl(run.deeplink);
+  return {
+    runId: run.runId,
+    mode: 'app',
+    sessionId: run.sessionId,
+    deeplink: run.deeplink,
+    resumeCommand: run.resumeCommand,
+    liveFile: run.liveAbs,
+    ...info
+  };
+}
+
+export async function watchRun(root, runId, {pollMs = 400, out = text => process.stdout.write(text)} = {}) {
+  const initial = readRun(root, runId);
+  let offset = 0;
+  for (;;) {
+    if (fs.existsSync(initial.progressAbs)) {
+      const content = fs.readFileSync(initial.progressAbs, 'utf8');
+      if (content.length > offset) {
+        out(content.slice(offset));
+        offset = content.length;
+      }
+    }
+    const current = readRun(root, initial.runId);
+    if (TERMINAL_STATUSES.has(current.status)) return current;
+    await new Promise(r => setTimeout(r, pollMs));
+  }
+}
+
+export function startDetachedCast(root, rawArgv) {
+  const resolvedRoot = fs.realpathSync(root);
+  const runId = `detached-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`;
+  const castRoot = path.join(resolvedRoot, '.work-together', 'cast');
+  const castDir = path.join(castRoot, runId);
+  fs.mkdirSync(castDir, {recursive: true});
+  const now = new Date().toISOString();
+  const stateFile = path.join(castDir, 'state.json');
+  const progressFile = path.join(castDir, 'progress.log');
+  const liveFile = path.join(castDir, 'LIVE.md');
+  fs.writeFileSync(progressFile, `[${formatClock()}] 后台进程启动中（${runId}）…\n`, 'utf8');
+  atomicJson(stateFile, {
+    runId, status: 'starting', pid: null, scene: 'pending', sceneName: '启动中',
+    round: 1, maxRounds: 1, coordinator: 'gemini', sandbox: 'read-only',
+    workDir: resolvedRoot, sessionId: null, deeplink: null, startedAt: now, updatedAt: now,
+    stepsCount: 1, lastStep: `[${formatClock()}] 后台进程启动中（${runId}）…`,
+    recentSteps: [`[${formatClock()}] 后台进程启动中（${runId}）…`],
+    progressFile: path.relative(resolvedRoot, progressFile),
+    liveFile: path.relative(resolvedRoot, liveFile),
+    stateFile: path.relative(resolvedRoot, stateFile)
+  });
+  atomicJson(path.join(castRoot, 'latest.json'), {runId, status: 'starting', sessionId: null, deeplink: null, updatedAt: now});
+  const childArgs = [THIS_FILE, ...rawArgv.filter(a => a !== '--detach'), '--run-id', runId];
+  const outFd = fs.openSync(path.join(castDir, 'detached.out.log'), 'a');
+  const errFd = fs.openSync(path.join(castDir, 'detached.err.log'), 'a');
+  const child = spawn(process.execPath, childArgs, {
+    cwd: resolvedRoot,
+    detached: true,
+    stdio: ['ignore', outFd, errFd],
+    windowsHide: true
+  });
+  child.unref();
+  fs.closeSync(outFd);
+  fs.closeSync(errFd);
+  return {
+    ok: true,
+    detached: true,
+    runId,
+    pid: child.pid,
+    stateFile: path.relative(resolvedRoot, stateFile),
+    progressFile: path.relative(resolvedRoot, progressFile),
+    liveFile: path.relative(resolvedRoot, liveFile),
+    watchCommand: `node ${JSON.stringify(THIS_FILE)} watch ${runId}`,
+    openCommand: `node ${JSON.stringify(THIS_FILE)} open ${runId}`
+  };
+}
+
 export function inspectEnvironment({root, me = process.env.WT_COORDINATOR || 'gemini', codexBin} = {}) {
   const resolvedRoot = fs.realpathSync(root || process.cwd());
   const coordinator = normalizeCoordinator(me);
@@ -414,7 +989,7 @@ export function inspectEnvironment({root, me = process.env.WT_COORDINATOR || 'ge
   const scenes = loadScenes(resolvedRoot);
   const members = [
     {id: 'gemini', role: '统筹 / 探索 / 交互文案 / 前端 / 最终独立验收', self: family(coordinator) === 'gemini', channel: '当前聊天（Antigravity / Gemini）'},
-    {id: 'codex', role: 'GPT 专家：独立出方案 / 顾问审方案 / 后端算法执行 / 分级审改动 / 快问', self: family(coordinator) === 'codex', available: codex.available, version: codex.version, bin: codex.bin, error: codex.error, channel: 'cast.mjs (codex CLI)'},
+    {id: 'codex', role: 'GPT 专家：独立出方案 / 顾问审方案 / 后端算法执行 / 分级审改动 / 快问', self: family(coordinator) === 'codex', available: codex.available, version: codex.version, bin: codex.bin, desktopProtocol: codex.desktopProtocol, error: codex.error, channel: 'cast.mjs (codex CLI + codex:// 桌面端直达)'},
     ...EXECUTOR_ORDER.map(engine => ({
       id: engine,
       role: '免费桌面并发执行器（可选并行员工池）',
@@ -436,7 +1011,11 @@ export function inspectEnvironment({root, me = process.env.WT_COORDINATOR || 'ge
 function parseArgs(argv) {
   const flags = {};
   const positional = [];
-  const valueFlags = new Set(['--me', '--target', '--model', '--effort', '--round', '--session', '--files', '--task', '--task-file', '--base', '--commit', '--root', '--sandbox', '--timeout']);
+  const valueFlags = new Set([
+    '--me', '--target', '--model', '--effort', '--round', '--session', '--files',
+    '--task', '--task-file', '--base', '--commit', '--root', '--sandbox', '--timeout',
+    '--view', '--approval', '--limit', '--run-id'
+  ]);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (valueFlags.has(arg)) {
@@ -455,18 +1034,27 @@ function parseArgs(argv) {
 
 function printHelp() {
   console.log([
-    'Work Together · Gemini 统筹 + GPT (Codex CLI) 场景调度',
+    'Work Together · Gemini 统筹 + GPT (Codex) 实时可见场景调度',
     '',
     '用法：',
     '  node scripts/cast.mjs show [--me gemini] [--json]',
     '  node scripts/cast.mjs doctor [--json]',
     '  node scripts/cast.mjs scenes [--json]',
     '  node scripts/cast.mjs run <plan|check|work|review|ask|自定义场景> --task <内容或@文件> [选项]',
+    '  node scripts/cast.mjs status [runId] [--json]       查看实时状态、sessionId、codex:// 链接与最近步骤',
+    '  node scripts/cast.mjs watch [runId]                 实时流式跟踪 Codex 执行过程直至结束',
+    '  node scripts/cast.mjs open [runId] [--window|--tui|--app-dir]  在 Codex 桌面端/实时窗/交互终端打开该会话',
+    '  node scripts/cast.mjs list [--limit 15] [--json]    列出最近运行记录与 codex:// 链接',
     '',
     '常用选项：',
     '  --me <gemini|codex|...>      声明当前主助手（默认 gemini），防止调用同族自己',
+    '  --view <auto|app|window|both|none>  实时可见模式（默认 auto：流式记录 + 自动拉起 codex://threads/<id>；both 同时开实时监控窗）',
+    '  --window / --no-open         快捷切换实时监控窗 / 静默不弹窗',
+    '  --stream                     将每一步思考/命令/文件变更实时打印到 stderr',
+    '  --detach                     后台启动执行并立即返回 runId，配合 watch / open / status 跟进',
     '  --model <模型名>             临时覆盖 GPT 模型（如 gpt-5.4）',
     '  --effort <low|medium|high|xhigh>  覆盖推理深度',
+    '  --approval <never|on-request|auto-review>  覆盖非交互审批策略',
     '  --round <1|2>                轮次（受场景 max_rounds 限制；review 第 2 轮自动轻量复核）',
     '  --session <thread_id>        复用上一轮 Codex 会话继续',
     '  --files <a,b>                work 场景声明文件归属，执行后自动指纹越界检测',
@@ -478,8 +1066,9 @@ function printHelp() {
   ].join('\n'));
 }
 
-function main() {
-  const {flags, positional} = parseArgs(process.argv.slice(2));
+async function main() {
+  const rawArgv = process.argv.slice(2);
+  const {flags, positional} = parseArgs(rawArgv);
   const [cmd = 'help', ...rest] = positional;
   const root = flags.root ? path.resolve(flags.root) : process.cwd();
 
@@ -491,7 +1080,8 @@ function main() {
     console.log(`主助手（你自己）：${info.coordinatorLabel}（${info.coordinator}）`);
     console.log('\n可用协同成员：');
     for (const m of info.members) {
-      const tag = m.self ? ' [你自己]' : m.available === true ? ` [就绪: ${m.version || 'OK'}]` : m.available === false ? ` [未就绪: ${m.error}]` : '';
+      const proto = m.desktopProtocol ? ' + codex:// 桌面端直达' : '';
+      const tag = m.self ? ' [你自己]' : m.available === true ? ` [就绪: ${m.version || 'OK'}${proto}]` : m.available === false ? ` [未就绪: ${m.error}]` : '';
       console.log(`- ${m.id}${tag} — ${m.role}（${m.channel}）`);
     }
     console.log('\n内置与自定义场景：');
@@ -499,7 +1089,8 @@ function main() {
       console.log(`${s.no}. ${s.id}（${s.name}）[${s.access} | 最多${s.maxRounds}轮 | ${s.origin}] — ${s.gist}`);
       if (s.say) console.log(`   怎么说：「${s.say}」`);
     }
-    console.log(`\n自定义场景目录：${info.customScenesDir}（放入 <name>.md 即可新增或覆盖）`);
+    console.log(`\n实时查看过程：run 默认实时记录 LIVE.md/progress.log 并自动打开 codex://threads/<id>；也可用 --view both、watch、open [--tui|--window]`);
+    console.log(`自定义场景目录：${info.customScenesDir}（放入 <name>.md 即可新增或覆盖）`);
     return;
   }
 
@@ -508,7 +1099,11 @@ function main() {
     const gitStatus = safeGit(root, ['rev-parse', '--is-inside-work-tree']);
     const report = {codex, gitRepo: gitStatus.ok && gitStatus.out === 'true', root: fs.realpathSync(root)};
     if (flags.json) console.log(JSON.stringify(report, null, 2));
-    else console.log(`codex: ${codex.available ? `OK (${codex.version}) @ ${codex.bin}` : `不可用：${codex.error}`}\ngit: ${report.gitRepo ? 'OK' : '非 Git 仓库（--diff/--worktree 需在 Git 仓库内）'}`);
+    else console.log([
+      `codex: ${codex.available ? `OK (${codex.version}) @ ${codex.bin}` : `不可用：${codex.error}`}`,
+      `codex desktop protocol (codex://): ${codex.desktopProtocol ? 'OK（支持直达 Codex 桌面端会话）' : '未检测到（可用 --view window / watch / open --tui 查看过程）'}`,
+      `git: ${report.gitRepo ? 'OK' : '非 Git 仓库（--diff/--worktree 需在 Git 仓库内）'}`
+    ].join('\n'));
     if (!codex.available) process.exitCode = 1;
     return;
   }
@@ -520,20 +1115,77 @@ function main() {
     return;
   }
 
+  if (cmd === 'list') {
+    const rows = listRuns(root, flags.limit ? Number(flags.limit) : 15);
+    if (flags.json) { console.log(JSON.stringify(rows, null, 2)); return; }
+    if (!rows.length) { console.log('当前项目还没有 cast 运行记录。'); return; }
+    for (const r of rows) {
+      console.log(`${r.runId} | ${r.scene} | ${r.status} | steps=${r.stepsCount} | ${r.deeplink || '无 sessionId'} | ${r.liveFile}`);
+    }
+    return;
+  }
+
+  if (cmd === 'status') {
+    const run = readRun(root, rest[0]);
+    if (flags.json) { console.log(JSON.stringify(run, null, 2)); return; }
+    console.log(`runId: ${run.runId} | 场景: ${run.sceneName || run.scene} | 状态: ${run.status}`);
+    if (run.sessionId) console.log(`sessionId: ${run.sessionId}`);
+    if (run.deeplink) console.log(`Codex 桌面端直达: ${run.deeplink}`);
+    if (run.resumeCommand) console.log(`交互终端接管: ${run.resumeCommand}`);
+    console.log(`实时面板: ${run.liveFile || run.liveAbs}`);
+    if (run.recentSteps?.length) {
+      console.log('\n最近步骤：');
+      for (const s of run.recentSteps.slice(-10)) console.log('  ' + s);
+    }
+    return;
+  }
+
+  if (cmd === 'open') {
+    const res = openRun(root, rest[0], {
+      tui: Boolean(flags.tui),
+      appDir: Boolean(flags['app-dir']),
+      window: Boolean(flags.window),
+      dryRun: Boolean(flags['dry-run'])
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  if (cmd === 'watch') {
+    const finalRun = await watchRun(root, rest[0]);
+    if (finalRun.status === 'boundary_violation') process.exitCode = 2;
+    else if (finalRun.status !== 'completed') process.exitCode = 1;
+    return;
+  }
+
   if (cmd === 'run') {
+    if (flags.detach) {
+      if (flags['dry-run']) throw Error('--detach 不能与 --dry-run 同时使用');
+      const info = startDetachedCast(root, rawArgv);
+      console.log(JSON.stringify(info, null, 2));
+      return;
+    }
     const sceneId = rest[0];
     let taskText = flags['task-file'] ? fs.readFileSync(path.resolve(flags['task-file']), 'utf8') : flags.task || '';
     if (taskText.startsWith('@') && fs.existsSync(path.resolve(taskText.slice(1)))) {
       taskText = fs.readFileSync(path.resolve(taskText.slice(1)), 'utf8');
     }
-    const result = runCast({
+    let view = flags.view || 'auto';
+    if (flags['no-open']) view = 'none';
+    else if (flags.window && !flags.view) view = 'both';
+    const result = await runCast({
       root,
+      runId: flags['run-id'],
       sceneId,
       task: taskText,
       me: flags.me || process.env.WT_COORDINATOR || 'gemini',
       target: flags.target || 'codex',
       model: flags.model,
       effort: flags.effort,
+      approval: flags.approval,
+      view,
+      noOpen: Boolean(flags['no-open']),
+      stream: flags.stream !== undefined ? Boolean(flags.stream) : !flags.json,
       round: flags.round ? Number(flags.round) : 1,
       session: flags.session,
       files: flags.files ? String(flags.files).split(',').map(s => s.trim()).filter(Boolean) : [],
@@ -550,10 +1202,12 @@ function main() {
     } else {
       console.log(`runId: ${result.runId} | 场景: ${result.sceneName} (${result.scene}) 第 ${result.round}/${result.maxRounds} 轮 | 耗时: ${result.durationMs}ms`);
       if (result.sessionId) console.log(`sessionId: ${result.sessionId}`);
+      if (result.deeplink) console.log(`Codex 桌面端直达: ${result.deeplink}`);
+      if (result.resumeCommand) console.log(`交互终端接管: ${result.resumeCommand}`);
       if (result.worktree) console.log(`worktree: ${result.worktree.path}${result.worktree.branch ? ` (${result.worktree.branch})` : ''}`);
       if (result.changedFiles?.length) console.log(`变更文件: ${result.changedFiles.join(', ')}`);
       if (result.boundaryViolations?.length) console.log(`越界告警: ${result.boundaryViolations.join(', ')}`);
-      console.log(`输出留痕: ${result.replyFile}`);
+      console.log(`实时过程面板: ${result.liveFile} | 回复留痕: ${result.replyFile}`);
       console.log(`\n--- GPT 回复 ---\n${result.reply || '(无文本输出)'}\n`);
       console.log(`主助手核实提醒：${result.after}`);
     }
@@ -565,6 +1219,6 @@ function main() {
   throw Error(`未知 cast 子命令：${cmd}（运行 cast.mjs help 查看用法）`);
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { main(); } catch (error) { console.error(error.message); process.exitCode = 1; }
+if (process.argv[1] && path.resolve(process.argv[1]) === THIS_FILE) {
+  main().catch(error => { console.error(error.message); process.exitCode = 1; });
 }

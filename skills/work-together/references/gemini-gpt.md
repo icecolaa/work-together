@@ -68,13 +68,44 @@ node <skill>/scripts/cast.mjs run review --me gemini --round 2 --session <sessio
 node <skill>/scripts/cast.mjs run ask --me gemini --task "在 Windows Node 22 下 spawn .cmd 脚本如何避免引号转义问题？"
 ```
 
-## 4. 临时换模型、预览与留痕
+## 4. 实时看到 Codex 执行过程（桌面直达 + 实时流式监控）
 
-- **临时覆盖模型 / 推理深度**：任意场景都可以加 `--model <模型名>`（如 `--model gpt-5.4`）和 `--effort <low|medium|high|xhigh>`。
+`cast.mjs` 采用异步流式执行（Windows 自动直连 `codex.exe`），不再黑盒干等。收到 Codex 首个 `thread.started` 事件的瞬间就能拿到真实 `sessionId`，并提供三层可见能力：
+
+1. **自动直达 Codex 桌面端（`--view auto` / `--view app`）**：
+   - 检测到本机注册了 `codex://` 协议（官方 OpenAI Codex 桌面端）时，`thread.started` 一到达就自动打开 `codex://threads/<sessionId>` 跳转到该会话。
+   - 随时可运行 `node <skill>/scripts/cast.mjs open [runId]` 重新聚焦 Codex 桌面端对应会话；或加 `--app-dir` 打开对应项目目录。
+2. **实时流式步骤与浮动监控窗（`--view both` / `--view window` / `watch`）**：
+   - `codex exec --json` 吐出的每一步**思考（reasoning）、Shell 命令及退出码、文件变更、工具调用、待办进度、阶段回复与报错重连**都会实时写入：
+     - `.work-together/cast/<runId>/progress.log`（带时间戳的纯文本时间线）
+     - `.work-together/cast/<runId>/LIVE.md`（实时 Markdown 看板，含状态、`codex://` 链接、时间线）
+     - `.work-together/cast/<runId>/state.json` 与 `.work-together/cast/latest.json`
+   - 默认在非 `--json` 模式下同时把每一步实时流式输出到 `stderr`；传入 `--view both`（或 `--window`）会在 Windows 上额外弹出独立 PowerShell 监控窗口，零延迟滚动展示 Codex 的每一步执行过程。
+   - 传入 `--detach` 可后台启动并立刻返回 `runId`，随后用 `watch` / `status` / `open` 随时跟进。
+3. **交互式终端接管（`open --tui`）**：
+   - 如希望直接在终端里实时看完整 TUI 或亲自回答审批/继续追问，运行 `node <skill>/scripts/cast.mjs open [runId] --tui`（或手动执行 `codex resume <sessionId>`）。
+
+```powershell
+# 同时拉起 Codex 桌面端会话 + 弹出实时进度监控窗
+node <skill>/scripts/cast.mjs run work --me gemini --view both --files "src/a.mjs" --task-file .work-together/task.md
+# 后台启动并用 watch 实时跟踪
+node <skill>/scripts/cast.mjs run review --me gemini --diff --detach --task "审一下本次改动"
+node <skill>/scripts/cast.mjs watch
+node <skill>/scripts/cast.mjs status
+node <skill>/scripts/cast.mjs open          # 跳到 Codex 桌面端该会话
+node <skill>/scripts/cast.mjs open --tui    # 打开交互式 codex resume 窗口
+node <skill>/scripts/cast.mjs list          # 查看最近所有运行与 codex:// 链接
+```
+
+> 自动化测试或无人值守环境可传 `--view none` / `--no-open`（或环境变量 `WT_CAST_NO_OPEN=1`），只写实时日志不弹窗。
+
+## 5. 临时换模型、审批策略、预览与留痕
+
+- **临时覆盖模型 / 推理深度 / 审批策略**：任意场景都可以加 `--model <模型名>`（如 `--model gpt-5.4`）、`--effort <low|medium|high|xhigh>` 与 `--approval <never|on-request|auto-review>`。
 - **零额度预览**：加 `--dry-run` 只组装完整提示词、沙箱策略和 CLI 参数并输出 JSON，不发起真实调用。
-- **本地留痕**：每次运行把 `prompt.md`、`reply.md`、`events.jsonl`、`meta.json` 存放在 `.work-together/cast/<runId>/`，不进入 Git，主对话只保留紧凑结论。
+- **本地留痕**：每次运行把 `prompt.md`、`reply.md`、`events.jsonl`、`progress.log`、`LIVE.md`、`state.json`、`meta.json` 存放在 `.work-together/cast/<runId>/`，不进入 Git，主对话只保留紧凑结论。
 
-## 5. 自定义场景扩展
+## 6. 自定义场景扩展
 
 在当前项目的 `.work-together/scenes/<场景名>.md`（项目级，优先级最高）或 `~/.work-together/scenes/<场景名>.md`（用户全局）放置带 frontmatter 的 Markdown 文件即可新增或覆盖内置场景，例如新建 `backend.md` 或 `security.md`：
 
@@ -98,7 +129,7 @@ after: 逐条回代码复现确认，仅修复真实成立的风险点。
 
 放好后运行 `node <skill>/scripts/cast.mjs scenes` 即可看到新场景并直接 `run security` 调用。
 
-## 6. 与原有桌面并发（workflow / team）配合使用
+## 7. 与原有桌面并发（workflow / team）配合使用
 
 Gemini 作为统筹方时，可以在同一项目里按需要组合：
 1. 用 `cast.mjs` 调 **GPT (`codex`)** 做方案共创（`plan`/`check`）、核心后端/算法（`work`）与交付前审改动（`review`）；

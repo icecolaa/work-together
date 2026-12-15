@@ -2,7 +2,7 @@
 
 把当前聊天当老板（支持 **Gemini / Antigravity**、Codex、ZCode、Qoder、WorkBuddy），其他模型或桌面会话当员工：老板写订单、排班分活、检查交货，员工各做自己的文件并分享发现。新手直接本地用，不需要 Gitee 账号或聊天平台。
 
-没有 Claude 时，直接用 **Gemini 统筹 + GPT（本机 `codex` CLI）**：运行 `node scripts/cast.mjs show --me gemini` 即可使用 `plan`（独立出方案）、`check`（顾问审方案）、`work`（归属/worktree 派活）、`review`（分级限 2 轮审改动）、`ask`（快问）五大场景，也可叠加五款免费桌面员工并行干活。
+没有 Claude 时，直接用 **Gemini 统筹 + GPT（本机 `codex`）**：运行 `node scripts/cast.mjs show --me gemini` 即可使用 `plan`（独立出方案）、`check`（顾问审方案）、`work`（归属/worktree 派活）、`review`（分级限 2 轮审改动）、`ask`（快问）五大场景；执行时默认实时写入 `LIVE.md`/`progress.log` 并自动拉起 Codex 桌面端会话（`codex://threads/<id>`），支持 `--view both` 弹实时监控窗与 `status`/`watch`/`open [--tui]` 随时看过程，也可叠加五款免费桌面员工并行干活。
 
 第一次可以直接说：
 

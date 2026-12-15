@@ -2,9 +2,9 @@
 name: work-together
 description: 当用户要求 Gemini（Antigravity/Gemini CLI）、Codex/GPT、ZCode、Qoder 或 WorkBuddy 跨模型/跨工具协同工作时使用。支持 Gemini 统筹调度 GPT（codex CLI）完成独立出方案、顾问审方案、归属/worktree 派活、分级限轮审改动与快问五大场景，以及统筹五款免费桌面执行器并行处理项目（含 team 多 worktree、本地消息箱与可选 Gitee Issue/PR 同步）。当前聊天负责目标、取舍与独立验收；仅在当前聊天内部自言自语或调单模型子代理时不使用。
 slug: work-together
-version: 1.9.0
+version: 1.10.0
 displayName: Work Together · Gemini/GPT 与跨工具桌面协作
-summary: 像「老板带员工」一样跨模型协作：支持 Gemini 统筹（无 Claude 也能用 Gemini + GPT 黄金搭档），内置独立出方案、顾问审方案、派活、分级限轮审改动、快问五大场景，并兼容五款免费桌面并行执行、独立 worktree 集成与可选 Gitee 同步。Windows 已验证，macOS 实验性。
+summary: 像「老板带员工」一样跨模型协作：支持 Gemini 统筹与实时查看 Codex 执行过程（自动直达 codex:// 桌面会话、实时时间线面板与可选监控窗），内置五大协同场景，并兼容五款免费桌面并行执行、独立 worktree 集成与可选 Gitee 同步。Windows 已验证，macOS 实验性。
 tags: [collaboration, multi-agent, gemini, gpt, codex, desktop-automation, zcode, qoder, workbuddy]
 homepage: https://github.com/icecolaa/work-together
 ---
@@ -31,14 +31,24 @@ homepage: https://github.com/icecolaa/work-together
 | `ask` 快问 | 「问问 GPT 怎么看」 | `read-only` / 1 轮 | 卡壳或技术选型纠结时快速拿第二意见 |
 
 ```powershell
-# 1. 查看本机成员与全部场景（含自定义场景）
+# 1. 查看本机成员（含 codex:// 桌面端协议检测）与全部场景
 node <skill>/scripts/cast.mjs show --me gemini
-# 2. 按场景调用（支持 --model <名> / --effort <级> / --dry-run 预览）
+# 2. 按场景调用（默认实时流式输出步骤、写 LIVE.md/progress.log，并在会话启动瞬间自动拉起 codex://threads/<id>）
 node <skill>/scripts/cast.mjs run review --me gemini --diff --task "目标与背景"
-node <skill>/scripts/cast.mjs run work --me gemini --files "src/a.mjs,tests/a.test.mjs" --worktree --task-file .work-together/task.md
+# 如希望额外弹出独立实时监控终端窗看每一步思考/命令/文件变更，加 --view both（或 --window）
+node <skill>/scripts/cast.mjs run work --me gemini --view both --files "src/a.mjs,tests/a.test.mjs" --worktree --task-file .work-together/task.md
+# 3. 随时观测或打开 Codex 会话（不带 runId 默认操作最近一次运行）
+node <skill>/scripts/cast.mjs status          # 查看实时状态、sessionId、codex:// 链接与最近步骤
+node <skill>/scripts/cast.mjs watch           # 终端实时流式跟进 Codex 每一步执行过程
+node <skill>/scripts/cast.mjs open            # 拉起 Codex 桌面端直达该会话（codex://threads/<id>）
+node <skill>/scripts/cast.mjs open --tui      # 打开可见终端执行 codex resume <id> 直接查看或人工接管
+node <skill>/scripts/cast.mjs list            # 列出最近运行记录
 ```
 
-完整用法、防锚定细节、限 2 轮复核（`--round 2 --session <id>`）与项目级自定义场景（`.work-together/scenes/*.md`）见 [Gemini + GPT 场景协同指南](references/gemini-gpt.md)。**主助手红线**：只在用户点名或同意时调用其他模型；GPT 的结论只是线索而非圣旨，必须回代码核实后再采纳或修改。
+**Codex 执行过程可见纪律**：
+- 调起 Codex 后，**不要让用户黑盒干等**：默认 `--view auto` 会在 `thread.started` 到达的瞬间自动拉起 Codex 桌面端（`codex://threads/<sessionId>`），同时实时写入 `.work-together/cast/<runId>/LIVE.md` 与 `progress.log` 并向 `stderr` 流式汇报思考、命令、文件变更与异常；需要零延迟看每一步或长耗时任务时，加 `--view both`（同时弹实时监控窗）或 `--detach` 后台启动后用 `status` / `watch` 跟进。
+- 主助手在回复中应给出 `sessionId`、`codex://threads/<sessionId>` 链接、`LIVE.md` 路径与 `codex resume <sessionId>` 命令，方便用户随时切过去看过程或人工介入。
+- 完整用法、防锚定细节、限 2 轮复核（`--round 2 --session <id>`）与项目级自定义场景（`.work-together/scenes/*.md`）见 [Gemini + GPT 场景协同指南](references/gemini-gpt.md)。**主助手红线**：只在用户点名或同意时调用其他模型；GPT 的结论只是线索而非圣旨，必须回代码核实后再采纳或修改。
 
 ---
 

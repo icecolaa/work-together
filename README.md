@@ -39,13 +39,15 @@
 | `ask` 快问 | 「问问 GPT 怎么看」 | `read-only` / 1 轮 | 卡壳或选型纠结时快速拿第二意见 |
 
 ```powershell
-# 查看本机就绪成员（自动识别 codex CLI）与全部场景
+# 查看本机就绪成员（自动识别 codex.exe 与 codex:// 桌面协议）与全部场景
 node skills/work-together/scripts/cast.mjs show --me gemini
-# 预览或运行场景（支持 --model / --effort / --round 2 / --session / --worktree）
-node skills/work-together/scripts/cast.mjs run review --me gemini --diff --task "目标与背景"
+# 实时可见运行（默认流式记录 LIVE.md/progress.log 并自动拉起 codex://threads/<id>；--view both 另开实时监控窗）
+node skills/work-together/scripts/cast.mjs run review --me gemini --view both --diff --task "目标与背景"
+# 随时观测、流式跟踪或直达 Codex 桌面端/交互终端
+node skills/work-together/scripts/cast.mjs status | watch | open [--window|--tui] | list
 ```
 
-完整说明与项目级自定义场景（`.work-together/scenes/*.md`）见 [Gemini + GPT 场景协同指南](skills/work-together/references/gemini-gpt.md)。
+完整说明、实时可见机制与项目级自定义场景（`.work-together/scenes/*.md`）见 [Gemini + GPT 场景协同指南](skills/work-together/references/gemini-gpt.md)。
 
 ## 主持方 × 执行器
 
