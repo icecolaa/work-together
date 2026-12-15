@@ -200,6 +200,72 @@ export function codexDeeplink(sessionId) {
   return sessionId ? `codex://threads/${sessionId}` : null;
 }
 
+export function findCodexRolloutFile(sessionId, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')) {
+  if (!sessionId) return null;
+  const sessionsRoot = path.join(codexHome, 'sessions');
+  if (!fs.existsSync(sessionsRoot)) return null;
+  const matchSuffix = `${sessionId}.jsonl`;
+  const checkDir = dir => {
+    if (!fs.existsSync(dir)) return null;
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+      if (entry.isFile() && entry.name.endsWith(matchSuffix)) {
+        const full = path.join(dir, entry.name);
+        try { if (fs.statSync(full).size > 0) return full; } catch {}
+      }
+    }
+    return null;
+  };
+  // Fast path: check today and yesterday first
+  for (const offsetDays of [0, -1]) {
+    const d = new Date(Date.now() + offsetDays * 86400000);
+    const yyyy = String(d.getFullYear());
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const hit = checkDir(path.join(sessionsRoot, yyyy, mm, dd));
+    if (hit) return hit;
+  }
+  // Fallback walk
+  const walk = dir => {
+    let entries;
+    try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return null; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        const hit = walk(full);
+        if (hit) return hit;
+      } else if (entry.isFile() && entry.name.endsWith(matchSuffix)) {
+        try { if (fs.statSync(full).size > 0) return full; } catch {}
+      }
+    }
+    return null;
+  };
+  return walk(sessionsRoot);
+}
+
+export async function waitForCodexThreadReady(sessionId, {
+  codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex'),
+  timeoutMs = 3500,
+  pollMs = 200,
+  settleMs = 800
+} = {}) {
+  if (!sessionId) return {ready: false, rolloutFile: null};
+  const deadline = Date.now() + timeoutMs;
+  let rolloutFile = findCodexRolloutFile(sessionId, codexHome);
+  while (!rolloutFile && Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, pollMs));
+    rolloutFile = findCodexRolloutFile(sessionId, codexHome);
+  }
+  if (rolloutFile && settleMs > 0) {
+    await new Promise(r => setTimeout(r, settleMs));
+  }
+  return {ready: Boolean(rolloutFile), rolloutFile};
+}
+
+function isPidAlive(pid) {
+  if (!pid || !Number.isInteger(pid)) return false;
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
 function clipText(value, max = 180) {
   const clean = String(value || '').replace(/\s+/g, ' ').trim();
   return clean.length > max ? clean.slice(0, max - 1) + '…' : clean;
@@ -337,42 +403,78 @@ export function openUrlInOs(url) {
   return {opened: true, method: 'xdg-open', target: url};
 }
 
-export function openLiveMonitorWindow(progressFile, title) {
+export function openLiveMonitorWindow(progressFile, title, stateFile) {
   if (process.platform === 'win32') {
+    const dir = path.dirname(progressFile);
+    const scriptPath = path.join(dir, 'watch.ps1');
     const escapedPath = progressFile.replace(/'/g, "''");
+    const escapedState = (stateFile || path.join(dir, 'state.json')).replace(/'/g, "''");
     const escapedTitle = String(title || 'Work Together · Codex 实时过程').replace(/'/g, "''");
-    const psScript = [
+    const scriptBody = [
+      'chcp 65001 > $null',
+      '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
       `$Host.UI.RawUI.WindowTitle = '${escapedTitle}'`,
       `Write-Host '=== ${escapedTitle} ===' -ForegroundColor Cyan`,
       `Write-Host '日志文件: ${escapedPath}' -ForegroundColor DarkGray`,
-      `while (-not (Test-Path -LiteralPath '${escapedPath}')) { Start-Sleep -Milliseconds 200 }`,
-      `Get-Content -LiteralPath '${escapedPath}' -Encoding UTF8 -Wait`
-    ].join('; ');
-    const child = spawn('powershell.exe', ['-NoProfile', '-NoExit', '-Command', psScript], {
+      `Write-Host '提示: Codex 执行期间在此实时查看每一步；完成后将自动在 Codex 桌面端打开完整会话。' -ForegroundColor DarkGray`,
+      `Write-Host ''`,
+      `while (-not (Test-Path -LiteralPath '${escapedPath}')) { Start-Sleep -Milliseconds 150 }`,
+      '$seen = 0',
+      'while ($true) {',
+      `  $raw = Get-Content -LiteralPath '${escapedPath}' -Encoding UTF8 -Raw -ErrorAction SilentlyContinue`,
+      '  if ($raw -and $raw.Length -gt $seen) {',
+      '    Write-Host -NoNewline $raw.Substring($seen)',
+      '    $seen = $raw.Length',
+      '  }',
+      `  if (Test-Path -LiteralPath '${escapedState}') {`,
+      `    try {`,
+      `      $st = Get-Content -LiteralPath '${escapedState}' -Encoding UTF8 -Raw | ConvertFrom-Json`,
+      `      if ($st.status -in @('completed','failed','boundary_violation')) {`,
+      `        $raw2 = Get-Content -LiteralPath '${escapedPath}' -Encoding UTF8 -Raw -ErrorAction SilentlyContinue`,
+      '        if ($raw2 -and $raw2.Length -gt $seen) { Write-Host -NoNewline $raw2.Substring($seen) }',
+      `        Write-Host ''`,
+      `        Write-Host ('=== 执行结束 (' + $st.status + ') ===') -ForegroundColor Green`,
+      `        if ($st.deeplink) { Write-Host ('Codex 桌面端直达: ' + $st.deeplink) -ForegroundColor Cyan }`,
+      `        if ($st.sessionId) { Write-Host ('交互终端接管: codex resume ' + $st.sessionId) -ForegroundColor Cyan }`,
+      '        break',
+      '      }',
+      '    } catch {}',
+      '  }',
+      '  Start-Sleep -Milliseconds 250',
+      '}'
+    ].join('\r\n') + '\r\n';
+    // UTF-8 BOM guarantees Windows PowerShell 5.1 reads Chinese titles/paths cleanly.
+    fs.writeFileSync(scriptPath, '\uFEFF' + scriptBody, 'utf8');
+    const child = spawn('powershell.exe', ['-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
       detached: true, stdio: 'ignore', windowsHide: false
     });
     child.unref();
-    return {opened: true, method: 'powershell-window', target: progressFile};
+    return {opened: true, method: 'powershell-window', target: progressFile, script: scriptPath};
   }
   return {opened: false, method: 'unsupported-platform', target: progressFile, reason: '非 Windows 平台请直接运行 node scripts/cast.mjs watch'};
 }
 
-export function openCodexTuiWindow({codexBin, sessionId, workDir, title}) {
+export function openCodexTuiWindow({codexBin, sessionId, workDir, title, castDir}) {
   if (!sessionId) throw Error('尚未获得 Codex sessionId，无法打开交互终端');
   if (process.platform === 'win32') {
+    const dir = castDir || os.tmpdir();
+    const scriptPath = path.join(dir, `open-tui-${sessionId.slice(0, 8)}.ps1`);
     const escapedBin = codexBin.replace(/'/g, "''");
     const escapedDir = workDir.replace(/'/g, "''");
     const escapedTitle = String(title || `Codex Session ${sessionId}`).replace(/'/g, "''");
-    const psScript = [
+    const scriptBody = [
+      'chcp 65001 > $null',
+      '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
       `$Host.UI.RawUI.WindowTitle = '${escapedTitle}'`,
       `Set-Location -LiteralPath '${escapedDir}'`,
       `& '${escapedBin}' resume '${sessionId}'`
-    ].join('; ');
-    const child = spawn('powershell.exe', ['-NoProfile', '-NoExit', '-Command', psScript], {
+    ].join('\r\n') + '\r\n';
+    fs.writeFileSync(scriptPath, '\uFEFF' + scriptBody, 'utf8');
+    const child = spawn('powershell.exe', ['-NoProfile', '-NoExit', '-ExecutionPolicy', 'Bypass', '-File', scriptPath], {
       detached: true, stdio: 'ignore', windowsHide: false
     });
     child.unref();
-    return {opened: true, method: 'powershell-codex-tui', command: `codex resume ${sessionId}`};
+    return {opened: true, method: 'powershell-codex-tui', command: `codex resume ${sessionId}`, script: scriptPath};
   }
   return {opened: false, method: 'manual-command', command: `codex resume ${sessionId}`};
 }
@@ -630,13 +732,16 @@ export async function runCast(options) {
 
   const opener = options.opener || {openUrl: openUrlInOs, openWindow: openLiveMonitorWindow};
   const allowUi = plan.view !== 'none' && (!shouldSkipAutoUi(options) || Boolean(options.opener));
-  const wantWindow = allowUi && (plan.view === 'window' || plan.view === 'both');
-  const wantApp = allowUi && (plan.view === 'app' || plan.view === 'both' || (plan.view === 'auto' && (probe.desktopProtocol || Boolean(options.opener))));
+  // Live monitor window gives zero-lag real-time visibility WHILE codex exec holds the thread lock;
+  // Codex desktop deeplink (codex://threads/<id>) MUST wait until codex exec finishes and releases
+  // its rollout/lock, otherwise Codex Desktop reports "thread not loaded".
+  const wantWindow = allowUi && (plan.view === 'window' || plan.view === 'both' || (plan.view === 'auto' && process.platform === 'win32'));
+  const wantAppAfterExit = allowUi && (plan.view === 'app' || plan.view === 'both' || (plan.view === 'auto' && (probe.desktopProtocol || Boolean(options.opener))));
 
   emitProgress(`启动 Codex（场景：${plan.scene.name} 第 ${plan.round}/${plan.maxRounds} 轮 | 沙箱：${plan.sandbox} | 目录：${workDir}）`);
   if (wantWindow) {
     try {
-      const winRes = opener.openWindow(progressFile, `[Work Together · Codex] ${plan.scene.name} (${runId})`);
+      const winRes = opener.openWindow(progressFile, `[Work Together · Codex] ${plan.scene.name} (${runId})`, stateFile);
       liveState.visibility.windowOpened = Boolean(winRes?.opened);
       liveState.visibility.window = winRes;
       persistLive();
@@ -645,23 +750,6 @@ export async function runCast(options) {
       persistLive();
     }
   }
-
-  const maybeOpenDesktopApp = (sessionId) => {
-    if (!sessionId || liveState.visibility.appOpened || !wantApp) return;
-    const link = codexDeeplink(sessionId);
-    try {
-      const res = opener.openUrl(link);
-      liveState.visibility.appOpened = Boolean(res?.opened);
-      liveState.visibility.app = res;
-      liveState.visibility.openedAt = new Date().toISOString();
-      emitProgress(`已拉起 Codex 桌面端会话：${link}`);
-    } catch (error) {
-      liveState.visibility.appError = error.message;
-      persistLive();
-    }
-  };
-
-  if (plan.session) maybeOpenDesktopApp(plan.session);
 
   const {cmd, spawnArgs, extraOpts} = resolveSpawnSpec(probe.bin, codexArgs);
   const execResult = await new Promise((resolve) => {
@@ -701,7 +789,6 @@ export async function runCast(options) {
         }
         const formatted = formatCodexEvent(evt);
         if (formatted) emitProgress(formatted.text);
-        if (sid) maybeOpenDesktopApp(sid);
       } catch {}
     };
 
@@ -783,6 +870,36 @@ export async function runCast(options) {
   liveState.boundaryViolations = boundaryViolations;
   liveState.error = finalError;
   emitProgress(ok ? `执行完成（耗时 ${durationMs}ms）` : `执行结束但未通过（${finalStatus}）：${clipText(finalError || '', 200)}`);
+
+  // Open Codex Desktop App ONLY after codex exec exits, flushes rollout, and releases its lock.
+  if (finalSessionId && wantAppAfterExit && !liveState.visibility.appOpened) {
+    const isCustomMockBin = Boolean(options.codexBin || process.env.WT_CAST_CODEX_BIN);
+    let readyInfo = {ready: true, rolloutFile: null};
+    if (!isCustomMockBin) {
+      readyInfo = await waitForCodexThreadReady(finalSessionId, {
+        codexHome: options.codexHome,
+        timeoutMs: options.readyTimeoutMs ?? 3500,
+        settleMs: options.settleMs ?? 800
+      });
+    }
+    const link = codexDeeplink(finalSessionId);
+    if (readyInfo.ready || isCustomMockBin) {
+      try {
+        const res = opener.openUrl(link);
+        liveState.visibility.appOpened = Boolean(res?.opened);
+        liveState.visibility.app = res;
+        liveState.visibility.rolloutFile = readyInfo.rolloutFile;
+        liveState.visibility.openedAt = new Date().toISOString();
+        emitProgress(`已释放会话锁并拉起 Codex 桌面端：${link}`);
+      } catch (error) {
+        liveState.visibility.appError = error.message;
+        persistLive();
+      }
+    } else {
+      liveState.visibility.appDeferredReason = '未检测到已落盘的 Codex 会话文件，已跳过自动拉起以避免 thread not loaded；可稍后执行 cast.mjs open';
+      emitProgress(liveState.visibility.appDeferredReason);
+    }
+  }
 
   const result = {
     ok,
@@ -882,19 +999,35 @@ export function readRun(root, runId) {
   };
 }
 
-export function openRun(root, runId, {tui = false, appDir = false, window = false, dryRun = false, codexBin, opener} = {}) {
+export function openRun(root, runId, {tui = false, appDir = false, window = false, forceApp = false, dryRun = false, codexBin, opener} = {}) {
   const run = readRun(root, runId);
   const ops = opener || {openUrl: openUrlInOs, openWindow: openLiveMonitorWindow, openTui: openCodexTuiWindow};
+  const runningNow = !TERMINAL_STATUSES.has(run.status) && isPidAlive(run.pid);
   if (window) {
-    const info = dryRun ? {opened: false, dryRun: true, target: run.progressAbs} : ops.openWindow(run.progressAbs, `[Work Together · Codex] ${run.sceneName || run.scene} (${run.runId})`);
+    const info = dryRun ? {opened: false, dryRun: true, target: run.progressAbs} : ops.openWindow(run.progressAbs, `[Work Together · Codex] ${run.sceneName || run.scene} (${run.runId})`, path.join(run.dir, 'state.json'));
     return {runId: run.runId, mode: 'window', progressFile: run.progressAbs, liveFile: run.liveAbs, ...info};
   }
   if (tui) {
     if (!run.sessionId) throw Error('尚未获得 Codex sessionId，无法打开交互终端');
     const bin = resolveCodexBin(codexBin);
     if (!bin) throw Error('未找到 codex CLI，无法启动交互终端');
-    const info = dryRun ? {opened: false, dryRun: true, command: run.resumeCommand} : ops.openTui({codexBin: bin, sessionId: run.sessionId, workDir: run.workDir || root, title: `Codex ${run.runId}`});
+    const info = dryRun ? {opened: false, dryRun: true, command: run.resumeCommand} : ops.openTui({codexBin: bin, sessionId: run.sessionId, workDir: run.workDir || root, title: `Codex ${run.runId}`, castDir: run.dir});
     return {runId: run.runId, mode: 'tui', sessionId: run.sessionId, ...info};
+  }
+  if (runningNow && !forceApp && !appDir) {
+    const info = dryRun
+      ? {opened: false, dryRun: true, target: run.progressAbs}
+      : ops.openWindow(run.progressAbs, `[Work Together · Codex] ${run.sceneName || run.scene} (${run.runId})`, path.join(run.dir, 'state.json'));
+    return {
+      runId: run.runId,
+      mode: 'window-while-running',
+      reason: 'Codex 仍在执行并持有会话锁，此时拉起 codex:// 会触发 thread not loaded；已改为打开实时过程监控窗（执行完成后再打开 Codex 桌面端，或传 --force-app 强制尝试）。',
+      sessionId: run.sessionId,
+      deeplink: run.deeplink,
+      progressFile: run.progressAbs,
+      liveFile: run.liveAbs,
+      ...info
+    };
   }
   if (appDir || !run.deeplink) {
     const bin = resolveCodexBin(codexBin);
@@ -1089,7 +1222,7 @@ async function main() {
       console.log(`${s.no}. ${s.id}（${s.name}）[${s.access} | 最多${s.maxRounds}轮 | ${s.origin}] — ${s.gist}`);
       if (s.say) console.log(`   怎么说：「${s.say}」`);
     }
-    console.log(`\n实时查看过程：run 默认实时记录 LIVE.md/progress.log 并自动打开 codex://threads/<id>；也可用 --view both、watch、open [--tui|--window]`);
+    console.log(`\n实时查看过程：run 在 Windows 默认启动实时监控窗看每一步，结束后自动拉起 codex://threads/<id>（防 thread not loaded）；也可用 watch、open [--window|--tui]`);
     console.log(`自定义场景目录：${info.customScenesDir}（放入 <name>.md 即可新增或覆盖）`);
     return;
   }
@@ -1145,6 +1278,7 @@ async function main() {
       tui: Boolean(flags.tui),
       appDir: Boolean(flags['app-dir']),
       window: Boolean(flags.window),
+      forceApp: Boolean(flags['force-app']),
       dryRun: Boolean(flags['dry-run'])
     });
     console.log(JSON.stringify(res, null, 2));

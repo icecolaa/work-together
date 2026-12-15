@@ -41,8 +41,8 @@
 ```powershell
 # 查看本机就绪成员（自动识别 codex.exe 与 codex:// 桌面协议）与全部场景
 node skills/work-together/scripts/cast.mjs show --me gemini
-# 实时可见运行（默认流式记录 LIVE.md/progress.log 并自动拉起 codex://threads/<id>；--view both 另开实时监控窗）
-node skills/work-together/scripts/cast.mjs run review --me gemini --view both --diff --task "目标与背景"
+# 实时可见运行（Windows 默认执行中弹 UTF-8 实时监控窗看每一步，结束后确认落盘再自动拉起 codex://threads/<id>）
+node skills/work-together/scripts/cast.mjs run review --me gemini --diff --task "目标与背景"
 # 随时观测、流式跟踪或直达 Codex 桌面端/交互终端
 node skills/work-together/scripts/cast.mjs status | watch | open [--window|--tui] | list
 ```

@@ -11,7 +11,8 @@ import {validateTeamPlan} from '../skills/work-together/scripts/team-core.mjs';
 import {git} from '../skills/work-together/scripts/team-workspace.mjs';
 import {
   loadScenes, buildCastPlan, buildCodexArgs, runCast, inspectEnvironment,
-  formatCodexEvent, listRuns, readRun, openRun, watchRun, codexDeeplink
+  formatCodexEvent, listRuns, readRun, openRun, watchRun, codexDeeplink,
+  findCodexRolloutFile, waitForCodexThreadReady
 } from '../skills/work-together/scripts/cast.mjs';
 
 const scriptsDir = fileURLToPath(new URL('../skills/work-together/scripts/', import.meta.url));
@@ -180,7 +181,8 @@ test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex
   assert.equal(envInfo.coordinator, 'gemini');
   assert.equal(envInfo.members.find(m => m.id === 'codex').available, true);
 
-  // 1. Live streaming + both view (app deeplink + live window via mock opener)
+  // 1. Live streaming + both view: verify openWindow runs at start and openUrl ONLY runs AFTER exit (preventing thread not loaded)
+  const timelineOrder = [];
   const openedUrls = [];
   const openedWindows = [];
   const streamed = [];
@@ -192,10 +194,13 @@ test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex
     view: 'both',
     files: ['out/allowed.txt'],
     codexBin: mockBin,
-    onProgress: line => streamed.push(line),
+    onProgress: line => {
+      streamed.push(line);
+      if (line.includes('执行完成')) timelineOrder.push('exec_finished');
+    },
     opener: {
-      openUrl: url => { openedUrls.push(url); return {opened: true, method: 'mock-url', target: url}; },
-      openWindow: (file, title) => { openedWindows.push({file, title}); return {opened: true, method: 'mock-win', target: file}; }
+      openUrl: url => { timelineOrder.push('open_url'); openedUrls.push(url); return {opened: true, method: 'mock-url', target: url}; },
+      openWindow: (file, title) => { timelineOrder.push('open_window'); openedWindows.push({file, title}); return {opened: true, method: 'mock-win', target: file}; }
     }
   });
   assert.equal(okRun.ok, true);
@@ -205,6 +210,7 @@ test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex
   assert.equal(okRun.resumeCommand, 'codex resume thr_mock_123');
   assert.deepEqual(openedUrls, ['codex://threads/thr_mock_123']);
   assert.equal(openedWindows.length, 1);
+  assert.deepEqual(timelineOrder, ['open_window', 'exec_finished', 'open_url']);
   assert.equal(okRun.visibility.appOpened, true);
   assert.equal(okRun.visibility.windowOpened, true);
   assert.ok(streamed.some(l => l.includes('思考：检查目标路径与边界')));
@@ -213,13 +219,39 @@ test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex
   assert.deepEqual(okRun.changedFiles, ['out/allowed.txt']);
   assert.deepEqual(okRun.boundaryViolations, []);
 
+  // Verify rollout finder & waitForCodexThreadReady + openRun running-guard (prevents thread not loaded)
+  const fakeCodexHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-codex-home-')));
+  const d = new Date();
+  const sessDir = path.join(fakeCodexHome, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
+  fs.mkdirSync(sessDir, {recursive: true});
+  const rolloutPath = path.join(sessDir, 'rollout-2026-12-15T14-38-43-thr_ready_99.jsonl');
+  fs.writeFileSync(rolloutPath, '{"type":"session_meta"}\n');
+  assert.equal(findCodexRolloutFile('thr_ready_99', fakeCodexHome), rolloutPath);
+  const ready = await waitForCodexThreadReady('thr_ready_99', {codexHome: fakeCodexHome, timeoutMs: 500, settleMs: 0});
+  assert.equal(ready.ready, true);
+  assert.equal(ready.rolloutFile, rolloutPath);
+
+  const runningRunDir = path.join(root, '.work-together', 'cast', 'active-run-1');
+  fs.mkdirSync(runningRunDir, {recursive: true});
+  fs.writeFileSync(path.join(runningRunDir, 'progress.log'), 'running...\n');
+  fs.writeFileSync(path.join(runningRunDir, 'state.json'), JSON.stringify({
+    runId: 'active-run-1', status: 'running', pid: process.pid, scene: 'ask', sceneName: '快问',
+    sessionId: 'thr_busy_1', deeplink: 'codex://threads/thr_busy_1'
+  }));
+  const runningOpen = openRun(root, 'active-run-1', {dryRun: true});
+  assert.equal(runningOpen.mode, 'window-while-running');
+  assert.match(runningOpen.reason, /thread not loaded/);
+  const forcedOpen = openRun(root, 'active-run-1', {forceApp: true, dryRun: true});
+  assert.equal(forcedOpen.mode, 'app');
+  assert.equal(forcedOpen.deeplink, 'codex://threads/thr_busy_1');
+
   // Verify live files & status/list/open/watch helpers
   const liveMd = fs.readFileSync(path.join(root, okRun.liveFile), 'utf8');
   assert.match(liveMd, /codex:\/\/threads\/thr_mock_123/);
   assert.match(liveMd, /codex resume thr_mock_123/);
   assert.match(liveMd, /执行时间线/);
   assert.equal(readRun(root).runId, okRun.runId);
-  assert.equal(listRuns(root).length, 1);
+  assert.equal(listRuns(root).length, 2);
   const openAppInfo = openRun(root, okRun.runId, {dryRun: true});
   assert.equal(openAppInfo.mode, 'app');
   assert.equal(openAppInfo.deeplink, 'codex://threads/thr_mock_123');

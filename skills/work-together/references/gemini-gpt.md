@@ -68,20 +68,21 @@ node <skill>/scripts/cast.mjs run review --me gemini --round 2 --session <sessio
 node <skill>/scripts/cast.mjs run ask --me gemini --task "在 Windows Node 22 下 spawn .cmd 脚本如何避免引号转义问题？"
 ```
 
-## 4. 实时看到 Codex 执行过程（桌面直达 + 实时流式监控）
+## 4. 实时看到 Codex 执行过程（执行中实时监控窗 + 完成后自动直达桌面端）
 
-`cast.mjs` 采用异步流式执行（Windows 自动直连 `codex.exe`），不再黑盒干等。收到 Codex 首个 `thread.started` 事件的瞬间就能拿到真实 `sessionId`，并提供三层可见能力：
+`cast.mjs` 采用异步流式执行（Windows 自动直连 `codex.exe`），不再黑盒干等，并专门规避了 `codex exec` 持锁期间提前打开桌面端会触发 `thread not loaded` 的坑：
 
-1. **自动直达 Codex 桌面端（`--view auto` / `--view app`）**：
-   - 检测到本机注册了 `codex://` 协议（官方 OpenAI Codex 桌面端）时，`thread.started` 一到达就自动打开 `codex://threads/<sessionId>` 跳转到该会话。
-   - 随时可运行 `node <skill>/scripts/cast.mjs open [runId]` 重新聚焦 Codex 桌面端对应会话；或加 `--app-dir` 打开对应项目目录。
-2. **实时流式步骤与浮动监控窗（`--view both` / `--view window` / `watch`）**：
+1. **执行中零延迟实时监控窗（Windows 默认 `--view auto` / `--view window` / `--view both`）**：
    - `codex exec --json` 吐出的每一步**思考（reasoning）、Shell 命令及退出码、文件变更、工具调用、待办进度、阶段回复与报错重连**都会实时写入：
      - `.work-together/cast/<runId>/progress.log`（带时间戳的纯文本时间线）
      - `.work-together/cast/<runId>/LIVE.md`（实时 Markdown 看板，含状态、`codex://` 链接、时间线）
      - `.work-together/cast/<runId>/state.json` 与 `.work-together/cast/latest.json`
-   - 默认在非 `--json` 模式下同时把每一步实时流式输出到 `stderr`；传入 `--view both`（或 `--window`）会在 Windows 上额外弹出独立 PowerShell 监控窗口，零延迟滚动展示 Codex 的每一步执行过程。
+   - Windows 上默认通过 UTF-8 BOM 的 `watch.ps1` 自动弹出独立实时监控窗口（完美兼容中文目录名，无乱码），零延迟滚动展示每一步；执行结束时自动显示状态、`codex://` 链接与 `codex resume` 命令并停止阻塞。
    - 传入 `--detach` 可后台启动并立刻返回 `runId`，随后用 `watch` / `status` / `open` 随时跟进。
+2. **完成后自动直达 Codex 桌面端（防 `thread not loaded`）**：
+   - `codex exec` 运行期间会持有 `~/.codex/thread-writer-locks/<id>.lock` 且会话文件尚未完全落盘，此时打开 `codex://threads/<sessionId>` 会导致 Codex 桌面端报错 `thread not loaded`。
+   - 因此 `cast.mjs` 会在 `codex exec` **退出并确认 `~/.codex/sessions` 会话文件已落盘、留出短暂索引缓冲后**，才自动打开 `codex://threads/<sessionId>` 跳到 Codex 桌面端完整会话。
+   - 若在运行期间手动调用 `cast.mjs open [runId]`，脚本会自动检测进程存活并改开实时监控窗（防止触发 `thread not loaded`）；确需强制尝试才传 `--force-app`。
 3. **交互式终端接管（`open --tui`）**：
    - 如希望直接在终端里实时看完整 TUI 或亲自回答审批/继续追问，运行 `node <skill>/scripts/cast.mjs open [runId] --tui`（或手动执行 `codex resume <sessionId>`）。
 

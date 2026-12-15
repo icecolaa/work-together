@@ -1,6 +1,6 @@
 # HANDOFF — work-together 新窗口交接
 
-核对日期：2026-12-15（Asia/Shanghai）。当前源码 **v1.10.0**，在 v1.9.0「Gemini 一等统筹 + GPT 五大场景协同」基础上，全面补齐 **Codex 实时可见执行过程**：`scripts/cast.mjs` 升级为异步流式观测（Windows 自动直连 `codex.exe`），逐行解析思考/命令/文件变更/工具/待办/报错事件并持续写入 `LIVE.md`、`progress.log` 与 `state.json`；收到 `thread.started` 瞬间自动拉起 Codex 桌面端会话（`codex://threads/<sessionId>`），新增 `--view auto|app|window|both|none`、`--detach` 后台执行以及 `status` / `watch` / `open [--window|--tui|--app-dir]` / `list` 观测子命令。本轮 `tests/gemini-cast.test.mjs`（6/6）与 v1/startup 回归（38/38）全部通过（未改动的 `team`/`gitee` 延续 v1.9.0 的 27/27 基线）；本机已同步至 `~/.codex/skills/work-together` 与 `~/.gemini/config/skills/work-together`（35 文件）；SkillHub `1.10.0` 已提交，`versionId=611773`（审核/安全扫描 `pending`）。发布记录见 `docs/release-1.10.0.md`。
+核对日期：2026-12-15（Asia/Shanghai）。当前源码 **v1.10.1**，修复 v1.10.0 真机实测中提前拉起 `codex://threads/<id>` 触发 Codex 桌面端 `thread not loaded` 报错的问题：`scripts/cast.mjs` 改为在 Windows 默认启动带 UTF-8 BOM 的 `watch.ps1` 实时监控窗（兼容中文路径、无乱码、结束后自动收尾）观看每一步执行过程，仅在 `codex exec` 退出并确认 `~/.codex/sessions` rollout 文件落盘释放锁后再自动拉起 Codex 桌面端；运行中调用 `cast.mjs open` 自动改开实时监控窗防踩锁。本轮 `tests/gemini-cast.test.mjs`（6/6）与 v1/startup 回归（38/38）全部通过（未改动的 `team`/`gitee` 延续 v1.9.0 的 27/27 基线）；本机已同步至 `~/.codex/skills/work-together` 与 `~/.gemini/config/skills/work-together`（35 文件）；SkillHub `1.10.1` 已提交，`versionId=611821`（审核/安全扫描 `pending`）。发布记录见 `docs/release-1.10.1.md`。
 
 ## 1. 已接受的目标与当前交付
 

@@ -56,7 +56,10 @@ macOS 是**实验性适配、未现场验证**：核心调度逻辑与页面匹�
 用户已授权按五级顺序切换。预检失败可直接尝试后项；任务已发出则必须确认旧会话已停止，带已有产物和原会话信息接续。超时、连接断开、创建/发送结果不明均不能推断停止；保持 `unknown` 并查原会话。每任务每候选至多尝试一次，耗尽后报告具体原因。
 
 **Q：我没有 Claude，只有 Gemini 和 GPT，怎么用本 Skill 协同并实时看到 Codex 的执行过程？**
-直接把 Gemini（如 Antigravity / Gemini CLI）当老板/统筹方，通过 `scripts/cast.mjs` 调度本机 `codex`：先跑 `node <skill>/scripts/cast.mjs show --me gemini`，再按需要运行 `plan`、`check`、`work`、`review`、`ask`。执行时默认采用异步流式观测：收到 `thread.started` 瞬间自动拉起 Codex 桌面端（`codex://threads/<sessionId>`），同时持续更新 `.work-together/cast/<runId>/LIVE.md` 与 `progress.log`；需要零延迟看每一步思考/命令/文件变更，可加 `--view both` 弹出实时监控窗，或随时执行 `cast.mjs watch`、`cast.mjs open`（桌面端）与 `cast.mjs open --tui`（交互式 `codex resume`）。详情见 [gemini-gpt.md](gemini-gpt.md)。
+直接把 Gemini（如 Antigravity / Gemini CLI）当老板/统筹方，通过 `scripts/cast.mjs` 调度本机 `codex`：先跑 `node <skill>/scripts/cast.mjs show --me gemini`，再按需要运行 `plan`、`check`、`work`、`review`、`ask`。执行中默认在 Windows 自动弹出 UTF-8 实时监控窗滚动显示思考/命令/文件变更（并持续更新 `LIVE.md` 与 `progress.log`），执行结束并确认会话文件落盘后再自动拉起 Codex 桌面端（`codex://threads/<sessionId>`），随时也可运行 `cast.mjs watch`、`cast.mjs open` 与 `cast.mjs open --tui`。详情见 [gemini-gpt.md](gemini-gpt.md)。
+
+**Q：打开 Codex 桌面端时遇到 `继续聊天未成功 / thread not loaded: <uuid>` 怎么办？**
+原因是 `codex exec` 正在运行时持有 `~/.codex/thread-writer-locks/<id>.lock` 且会话尚未落盘，提前触发 `codex://threads/<id>` 会让 Codex 桌面端加载失败。`v1.10.1` 起 `cast.mjs` 已修复此问题：执行中改用实时监控窗观看，仅在 `codex exec` 退出且确认 rollout 文件落盘后才自动拉起桌面端；运行中调用 `cast.mjs open` 也会自动切到实时监控窗。若此前残留的会话报错，等该次执行结束后重新点击左侧栏该会话或再跑一次 `cast.mjs open` 即可正常加载。
 
 **Q：主持方（如 Codex 或 Gemini）没额度了、会话中断，剩下的活谁干？**
 由其他工具的聊天接管主持职责：在新工具的聊天里进入同一项目目录，运行 `workflow.mjs takeover <gemini|codex|执行器>`（调度器运行中会拒绝，先等其退出）。接管写入 `coordinatorHistory`，此后派发自动排除现任主持方同族执行器，`run --resume` 仍按初始主持方校验。**自验红线**：由现任主持方同族执行且未验收的包，`verify` 默认拒绝（自验不成立）——加 `--self-review` 显式登记（记录 reviewer/selfReviewed），或交由其他工具/原主持方复核；接管输出会列出这些风险包。
