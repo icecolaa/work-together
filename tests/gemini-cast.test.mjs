@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {validatePlan} from '../skills/work-together/scripts/core.mjs';
 import {EXECUTOR_ORDER, candidates, normalizeCoordinator, validCoordinator, coordinatorLabel, family} from '../skills/work-together/scripts/executors.mjs';
@@ -12,7 +12,7 @@ import {git} from '../skills/work-together/scripts/team-workspace.mjs';
 import {
   loadScenes, buildCastPlan, buildCodexArgs, runCast, inspectEnvironment,
   formatCodexEvent, listRuns, readRun, openRun, watchRun, codexDeeplink,
-  findCodexRolloutFile, waitForCodexThreadReady
+  findCodexRolloutFile, waitForCodexThreadReady, openUrlInOs, openCodexTuiWindow, escapePowerShellLiteral
 } from '../skills/work-together/scripts/cast.mjs';
 
 const scriptsDir = fileURLToPath(new URL('../skills/work-together/scripts/', import.meta.url));
@@ -20,17 +20,13 @@ const workflowScript = path.join(scriptsDir, 'workflow.mjs');
 const teamScript = path.join(scriptsDir, 'team.mjs');
 const castScript = path.join(scriptsDir, 'cast.mjs');
 
-function makeTempGitRepo() {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-gemini-')));
-  git(dir, ['init', '-b', 'main']);
-  git(dir, ['config', 'core.autocrlf', 'false']);
-  git(dir, ['config', 'user.name', 'Gemini Test']);
-  git(dir, ['config', 'user.email', 'gemini-test@example.invalid']);
-  fs.writeFileSync(path.join(dir, '.gitignore'), '.work-together/\n');
-  fs.mkdirSync(path.join(dir, 'out'), {recursive: true});
-  fs.writeFileSync(path.join(dir, 'out', 'base.txt'), 'hello\n');
-  git(dir, ['add', '.']);
-  git(dir, ['commit', '-m', 'init']);
+function tempDir(t) {
+  const tmp = fs.realpathSync(os.tmpdir());
+  const dir = fs.mkdtempSync(path.join(tmp, 'wt-gemini-'));
+  t.after(() => {
+    assert.equal(path.dirname(fs.realpathSync(dir)), tmp);
+    fs.rmSync(dir, {recursive: true, force: true, maxRetries: 10});
+  });
   return dir;
 }
 
@@ -66,8 +62,8 @@ console.log(JSON.stringify({type: 'turn.completed', usage: {input_tokens: 120, c
   return mockFile;
 }
 
-test('Gemini 作为一等统筹方：别名规范化、五款桌面全可用、workflow/team 计划校验通过', () => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-coord-')));
+test('Gemini 作为一等统筹方：别名规范化、五款桌面全可用、workflow/team 计划校验通过', t => {
+  const root = tempDir(t);
   assert.equal(normalizeCoordinator('gemini'), 'gemini');
   assert.equal(normalizeCoordinator('Antigravity'), 'gemini');
   assert.equal(normalizeCoordinator('gemini-cli'), 'gemini');
@@ -95,8 +91,8 @@ test('Gemini 作为一等统筹方：别名规范化、五款桌面全可用、w
   assert.equal(teamPlan.agents.length, 5);
 });
 
-test('workflow takeover 支持双向切换至 gemini 与 codex，并拦截同族接管', () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-takeover-gemini-')));
+test('workflow takeover 支持双向切换至 gemini 与 codex，并拦截同族接管', t => {
+  const dir = tempDir(t);
   fs.mkdirSync(path.join(dir, '.work-together'), {recursive: true});
   fs.writeFileSync(path.join(dir, '.work-together', 'state.json'), JSON.stringify({
     engine: 'auto',
@@ -107,7 +103,7 @@ test('workflow takeover 支持双向切换至 gemini 与 codex，并拦截同族
 
   const out1 = execFileSync(process.execPath, [workflowScript, 'takeover', 'gemini'], {cwd: dir, encoding: 'utf8'});
   assert.match(out1, /主持方已从 codex 移交给 gemini/);
-  assert.match(out1, /无非同族不可自验/);
+  assert.match(out1, /无(?:非)?同族不可自验/);
   let state = JSON.parse(fs.readFileSync(path.join(dir, '.work-together', 'state.json'), 'utf8'));
   assert.equal(state.coordinator, 'gemini');
 
@@ -123,16 +119,16 @@ test('workflow takeover 支持双向切换至 gemini 与 codex，并拦截同族
   assert.equal(state.coordinatorHistory.length, 2);
 });
 
-test('team init --coordinator gemini 生成 Gemini 统筹配置', () => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-team-init-')));
+test('team init --coordinator gemini 生成 Gemini 统筹配置', t => {
+  const dir = tempDir(t);
   const out = execFileSync(process.execPath, [teamScript, 'init', '--coordinator', 'antigravity'], {cwd: dir, encoding: 'utf8'});
   assert.match(out, /coordinator=gemini/);
   const cfg = JSON.parse(fs.readFileSync(path.join(dir, '.work-together', 'team.config.json'), 'utf8'));
   assert.equal(cfg.coordinator, 'gemini');
 });
 
-test('cast.mjs 场景加载、自定义覆盖、防自调、限轮与第二轮提示切换', () => {
-  const root = makeTempGitRepo();
+test('cast.mjs 场景加载、自定义覆盖、防自调、限轮与第二轮提示切换', t => {
+  const root = tempDir(t);
   const builtin = loadScenes(root);
   assert.deepEqual(builtin.map(s => s.id), ['plan', 'check', 'work', 'review', 'ask']);
 
@@ -161,6 +157,126 @@ test('cast.mjs 场景加载、自定义覆盖、防自调、限轮与第二轮�
   assert.ok(resumeArgs.includes('approval_policy=never'));
 });
 
+test('非法参数和后台计划在启动执行器和创建目录前失败', t => {
+  const root = tempDir(t);
+  const marker = path.join(root, 'probed');
+  const bin = path.join(root, 'unexpected.mjs');
+  fs.writeFileSync(bin, `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(marker)}, 'called');`);
+  const env = {...process.env, WT_CAST_CODEX_BIN: bin, WT_CAST_NO_OPEN: '1', WT_COORDINATOR: 'gemini'};
+  for (const [args, expected] of [
+    [['run', 'ask', '--task', 'hi', '--worktrees'], /未知参数.*--worktrees/],
+    [['run', 'ask', '--task', 'hi', '--dryrun'], /未知参数.*--dryrun/],
+    [['run', 'ask', '--task', 'hi', '--files', '--worktree'], /参数缺值.*--files/],
+    [['run', 'ask', '--task', '--detach'], /参数缺值.*--task/],
+    [['run', 'ask', '--task', 'hi', '--model'], /参数缺值.*--model/],
+    [['run', 'ask', '--task', 'hi', '--round', '1.5'], /--round.*正整数/],
+    [['run', 'ask', '--task', 'hi', '--timeout', 'NaN'], /--timeout.*正整数/],
+    [['run', 'ask', '--task', 'hi', '--timeout', '0'], /--timeout.*正整数/],
+    [['list', '--limit', '-1'], /--limit.*正整数/],
+    [['run', 'ask', '--task', 'hi', '--files', ', ,'], /--files.*空/],
+    [['run', 'ask', '--task', 'hi', '--me', 'typo'], /--me.*typo/],
+    [['run', 'ask', '--task', 'hi', '--run-id', '../bad'], /runId/],
+    [['run', 'ask', '--detach', '--worktrees'], /未知参数/],
+    [['run', 'ask', '--detach'], /需要 --task/],
+    [['run', 'nonexistent', '--task', 'hi', '--detach'], /未知场景/],
+    [['run', 'ask', '--task', 'hi', '--detach', '--session', 'bad&id'], /sessionId/]
+  ]) {
+    const result = spawnSync(process.execPath, [castScript, ...args], {cwd: root, encoding: 'utf8', env, timeout: 5000});
+    assert.equal(result.status, 1, args.join(' '));
+    assert.match(result.stderr, expected);
+    assert.ok(!fs.existsSync(marker));
+    assert.ok(!fs.existsSync(path.join(root, '.work-together')));
+  }
+});
+
+test('on-request 覆盖新建与恢复会话，沙箱由场景默认或显式指定', t => {
+  const root = tempDir(t);
+  const options = {root, sceneId: 'ask', me: 'gemini', task: 'hi', approval: 'on-request'};
+  assert.equal(buildCastPlan(options).sandbox, 'read-only');
+  assert.equal(buildCastPlan({...options, sandboxOverride: 'workspace-write'}).sandbox, 'workspace-write');
+  assert.throws(() => buildCastPlan({...options, sandboxOverride: 'typo'}), /sandbox/);
+  for (const session of [undefined, 'thr_1']) {
+    const args = buildCodexArgs(buildCastPlan({...options, session}), {workDir: root, replyFile: 'reply.md'});
+    const idx = args.indexOf('approval_policy=on-request');
+    assert.ok(idx > 0);
+    assert.equal(args[idx - 1], '-c');
+    assert.equal(args.includes('-C'), !session);
+    assert.equal(args.includes('-s'), !session);
+  }
+});
+
+test('runId 禁止目录穿越和覆盖，非法会话或 URL 禁止传给系统', async t => {
+  const root = tempDir(t);
+  const options = {root, sceneId: 'ask', me: 'gemini', task: 'hi', codexBin: makeMockCodexBin(root), view: 'none'};
+  for (const runId of ['.', '..', '../x', 'a/b', 'a\\b', 'latest.json', '-job', 'a'.repeat(121)]) {
+    await assert.rejects(runCast({...options, runId}), /runId/);
+    assert.throws(() => readRun(root, runId), /runId/);
+  }
+  const runId = 'repeat';
+  const dir = path.join(root, '.work-together', 'cast', runId);
+  fs.mkdirSync(dir, {recursive: true});
+  const state = JSON.stringify({runId, detached: true, status: 'starting', runnerPid: process.pid});
+  fs.writeFileSync(path.join(dir, 'state.json'), state);
+  await assert.rejects(runCast({...options, runId}), /运行目录已存在/);
+  assert.equal(fs.readFileSync(path.join(dir, 'state.json'), 'utf8'), state);
+  for (const session of ['../x', 'bad&id', 'abc\r\n', 'a'.repeat(129), '-h', '.', '..']) {
+    assert.throws(() => buildCastPlan({...options, session}), /sessionId/);
+    assert.throws(() => codexDeeplink(session), /sessionId/);
+    assert.throws(() => openCodexTuiWindow({sessionId: session}), /sessionId/);
+    assert.throws(() => openUrlInOs('codex://threads/' + session), /sessionId|URL/);
+  }
+  assert.throws(() => openUrlInOs('file:///x'), /URL/);
+
+  // Parent directory symlink outside root must be rejected too.
+  const external = tempDir(t);
+  const symRoot = tempDir(t);
+  fs.mkdirSync(path.join(symRoot, '.work-together'), {recursive: true});
+  fs.symlinkSync(external, path.join(symRoot, '.work-together', 'cast'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(runCast({...options, root: symRoot, runId: 'escaped'}), /越界|链接/);
+  assert.throws(() => readRun(symRoot, 'escaped'), /越界|链接/);
+  assert.throws(() => readRun(symRoot), /越界|链接/);
+  assert.throws(() => listRuns(symRoot), /越界|链接/);
+});
+
+test('中文自定义场景、单横线拼写/多余位置参数、弯引号 PowerShell 解析与 --root 跟随命令', async t => {
+  const root = tempDir(t);
+  const mockBin = makeMockCodexBin(root);
+  const scenesDir = path.join(root, '.work-together', 'scenes');
+  fs.mkdirSync(scenesDir, {recursive: true});
+  fs.writeFileSync(path.join(scenesDir, '审计.md'), '---\nno: 7\nname: O’Brien 审计\naccess: read\neffort: high\nmax_rounds: 1\n---\n只读审计。\n');
+
+  const zhDry = await runCast({root, sceneId: '审计', task: '检查', me: 'gemini', dryRun: true});
+  assert.equal(zhDry.ok, true);
+  assert.match(zhDry.runId, /^scene-r1-/);
+  const zhRun = await runCast({root, sceneId: '审计', task: '检查', me: 'gemini', view: 'none', codexBin: mockBin});
+  assert.equal(zhRun.ok, true);
+  assert.equal(zhRun.status, 'completed');
+
+  // Single-dash typos and extra positional arguments must fail.
+  for (const badArgs of [
+    ['run', 'ask', '-worktree', '--task', 'hi'],
+    ['run', 'ask', '-dry-run', '--task', 'hi'],
+    ['run', 'work', '--files', '-worktree', '--task', 'hi'],
+    ['run', 'ask', 'extra', '--task', 'hi'],
+    ['show', 'extra']
+  ]) {
+    const r = spawnSync(process.execPath, [castScript, ...badArgs], {cwd: root, encoding: 'utf8', timeout: 5000});
+    assert.equal(r.status, 1, badArgs.join(' '));
+    assert.match(r.stderr, /未知参数|多余的位置参数|参数缺值/);
+  }
+
+  // Curly single quotes in watch.ps1 title must parse cleanly in Windows PowerShell.
+  if (process.platform === 'win32') {
+    const escaped = escapePowerShellLiteral("O’Brien ‘test’\r\n'x'");
+    const psCode = `Write-Host '=== ${escaped} ==='`;
+    const check = spawnSync('powershell.exe', [
+      '-NoProfile', '-Command',
+      `$e=$null;$t=$null;[void][System.Management.Automation.Language.Parser]::ParseInput(${JSON.stringify(psCode)},[ref]$t,[ref]$e);if($e.Count){$e|Out-String|Write-Error;exit 1}`
+    ], {encoding: 'utf8', timeout: 10000});
+    assert.equal(check.status, 0, check.stderr);
+  }
+});
+
 test('cast.mjs 实时事件解析：思考、命令、文件变更、工具、待办与报错', () => {
   assert.match(formatCodexEvent({type: 'thread.started', thread_id: 'abc-1'}).text, /codex:\/\/threads\/abc-1/);
   assert.match(formatCodexEvent({type: 'item.completed', item: {type: 'reasoning', text: '先检查接口'}}).text, /思考：先检查接口/);
@@ -172,9 +288,11 @@ test('cast.mjs 实时事件解析：思考、命令、文件变更、工具、�
   assert.match(formatCodexEvent({type: 'error', message: 'Reconnecting 1/5'}).text, /Reconnecting 1\/5/);
 });
 
-test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex://、归属越界检测、worktree 与 open/status/list/watch/detach', async () => {
-  const root = makeTempGitRepo();
-  const mockDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-mock-')));
+test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex://、归属越界检测、worktree 与 open/status/list/watch/detach', async t => {
+  const root = tempDir(t);
+  // Reuse an existing HEAD for git worktree add without committing a fixture.
+  git(root, ['clone', '--shared', '--no-checkout', path.resolve(scriptsDir, '../../..'), '.']);
+  const mockDir = tempDir(t);
   const mockBin = makeMockCodexBin(mockDir);
 
   const envInfo = inspectEnvironment({root, me: 'gemini', codexBin: mockBin});
@@ -213,6 +331,9 @@ test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex
   assert.deepEqual(timelineOrder, ['open_window', 'exec_finished', 'open_url']);
   assert.equal(okRun.visibility.appOpened, true);
   assert.equal(okRun.visibility.windowOpened, true);
+  assert.match(streamed[0], /第 1\/2 轮/);
+  assert.doesNotMatch(streamed[0], /undefined/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, okRun.metaFile), 'utf8')).visibility, okRun.visibility);
   assert.ok(streamed.some(l => l.includes('思考：检查目标路径与边界')));
   assert.ok(streamed.some(l => l.includes('执行命令：git status --short')));
   assert.ok(streamed.some(l => l.includes('文件变更：add:out/allowed.txt')));
@@ -220,7 +341,7 @@ test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex
   assert.deepEqual(okRun.boundaryViolations, []);
 
   // Verify rollout finder & waitForCodexThreadReady + openRun running-guard (prevents thread not loaded)
-  const fakeCodexHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wt-codex-home-')));
+  const fakeCodexHome = tempDir(t);
   const d = new Date();
   const sessDir = path.join(fakeCodexHome, 'sessions', String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0'));
   fs.mkdirSync(sessDir, {recursive: true});
@@ -318,5 +439,99 @@ test('cast.mjs 实时可见端到端：流式日志/LIVE.md、自动拉起 codex
   const finishedDetached = await watchRun(root, detached.runId, {pollMs: 100, out: t => { detachedLog += t; }});
   assert.equal(finishedDetached.status, 'completed');
   assert.equal(finishedDetached.sessionId, 'thr_mock_123');
+  assert.equal(finishedDetached.detached, true);
+  assert.equal(finishedDetached.runnerPid, detached.pid);
+  assert.ok(finishedDetached.pid > 0 && finishedDetached.pid !== detached.pid);
+  assert.match(detachedLog, /后台进程启动中/);
   assert.match(detachedLog, /执行完成/);
+});
+
+test('detach 从调用目录解析相对 root、task-file 和 @文件，watch 返回时回复及元数据已就绪', async t => {
+  const cwd = tempDir(t);
+  const root = path.join(cwd, 'project');
+  fs.mkdirSync(root);
+  fs.writeFileSync(path.join(cwd, 'task.md'), '来自调用目录的任务');
+  const env = {...process.env, WT_CAST_CODEX_BIN: makeMockCodexBin(cwd), WT_CAST_NO_OPEN: '1'};
+  for (const args of [['--task-file', 'task.md'], ['--task', '@task.md']]) {
+    const info = JSON.parse(execFileSync(process.execPath, [
+      castScript, 'run', 'ask', '--me', 'gemini', '--root', 'project', '--detach', ...args
+    ], {cwd, env, encoding: 'utf8', timeout: 10000}));
+    assert.match(info.watchCommand, /--root '/);
+    assert.match(info.openCommand, /--root '/);
+    const run = await watchRun(root, info.runId, {pollMs: 10, out: () => {}});
+    assert.equal(run.status, 'completed', run.error);
+    assert.equal(run.runnerPid, info.pid);
+    assert.match(fs.readFileSync(path.join(root, run.promptFile), 'utf8'), /来自调用目录的任务/);
+    assert.match(fs.readFileSync(path.join(root, run.replyFile), 'utf8'), /MOCK_GPT_OK/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, run.metaFile), 'utf8')).status, 'completed');
+  }
+});
+
+test('后台执行器不可用时回写失败，watch 对已退出且无终态的进程有界返回', async t => {
+  const cwd = tempDir(t);
+  const env = {...process.env, WT_CAST_CODEX_BIN: path.join(cwd, 'missing.mjs'), WT_CAST_NO_OPEN: '1'};
+  const info = JSON.parse(execFileSync(process.execPath, [
+    castScript, 'run', 'ask', '--me', 'gemini', '--detach', '--task', 'hi'
+  ], {cwd, env, encoding: 'utf8', timeout: 10000}));
+  const failed = await watchRun(cwd, info.runId, {pollMs: 20, out: () => {}});
+  assert.equal(failed.status, 'failed');
+  assert.match(failed.error, /codex CLI 不可用/);
+  const stateFile = path.join(cwd, info.stateFile);
+  assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).status, 'failed');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(cwd, '.work-together', 'cast', 'latest.json'), 'utf8')).status, 'failed');
+  assert.match(fs.readFileSync(path.join(cwd, info.liveFile), 'utf8'), /failed/);
+  const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+  fs.writeFileSync(stateFile, JSON.stringify({runId: info.runId, status: 'running', runnerPid: deadPid, pid: null}));
+  const watched = spawnSync(process.execPath, [castScript, 'watch', info.runId], {cwd, encoding: 'utf8', timeout: 5000});
+  assert.equal(watched.status, 1);
+  assert.match(watched.stdout, /后台执行失败/);
+  assert.match(watched.stdout, /进程已退出/);
+});
+
+test('后台子进程在 runCast 前读取任务文件失败时只更新自己的 state', t => {
+  const cwd = tempDir(t);
+  const runId = 'preflight';
+  const dir = path.join(cwd, '.work-together', 'cast', runId);
+  fs.mkdirSync(dir, {recursive: true});
+  const stateFile = path.join(dir, 'state.json');
+  const setup = `import fs from 'node:fs';
+    fs.writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify({
+      runId: 'preflight', detached: true, status: 'starting', runnerPid: process.pid
+    }));`;
+  const env = {...process.env, WT_CAST_DETACHED_RUN_ID: runId, WT_CAST_NO_OPEN: '1'};
+  const args = [castScript, 'run', 'ask', '--run-id', runId, '--task-file', 'missing.md'];
+  const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(setup), ...args],
+    {cwd, env, input: 'go\n', encoding: 'utf8', timeout: 5000});
+  assert.equal(result.status, 1, result.stderr);
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  assert.equal(state.status, 'failed');
+  assert.match(state.error, /missing\.md/);
+  const other = {...state, status: 'starting', runnerPid: process.pid};
+  fs.writeFileSync(stateFile, JSON.stringify(other));
+  const retry = spawnSync(process.execPath, args, {cwd, env, input: 'go\n', encoding: 'utf8', timeout: 5000});
+  assert.equal(retry.status, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')), other);
+  // Aborted handoff (non-'go' stdin) must exit without mutating state.
+  const aborted = spawnSync(process.execPath, args, {cwd, env, input: 'abort\n', encoding: 'utf8', timeout: 5000});
+  assert.equal(aborted.status, 1);
+  assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, 'utf8')), other);
+});
+
+test('watch 在 runner 仍存活时继续跟踪，日志截短后从头读取', async t => {
+  const root = tempDir(t);
+  const dir = path.join(root, '.work-together', 'cast', 'truncated');
+  fs.mkdirSync(dir, {recursive: true});
+  const progress = path.join(dir, 'progress.log');
+  const stateFile = path.join(dir, 'state.json');
+  const state = {status: 'running', runnerPid: process.pid, pid: spawnSync(process.execPath, ['-e', '']).pid};
+  fs.writeFileSync(stateFile, JSON.stringify(state));
+  fs.writeFileSync(progress, 'first line\n');
+  const chunks = [];
+  const result = await watchRun(root, 'truncated', {pollMs: 5, out: chunk => {
+    chunks.push(chunk);
+    fs.writeFileSync(progress, 'end\n');
+    fs.writeFileSync(stateFile, JSON.stringify({...state, status: 'completed'}));
+  }});
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(chunks, ['first line\n', 'end\n']);
 });

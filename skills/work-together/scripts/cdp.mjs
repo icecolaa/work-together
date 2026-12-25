@@ -59,12 +59,26 @@ export class Desktop {
   }
 
   async connect() {
+    const {fetch = globalThis.fetch, WebSocket = globalThis.WebSocket} = this.options;
     const pages = await (await fetch(`http://127.0.0.1:${this.port}/json/list`, { signal: AbortSignal.timeout(5000) })).json();
     const page = pages.find(p => p.type === 'page' && this.isTargetPage(p.url));
     if (!page) throw Error(`未找到 ${this.engine} 主窗口`);
     this.pageUrl = page.url;
-    this.ws = new WebSocket(page.webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => { this.ws.onopen = resolve; this.ws.onerror = reject; });
+    const ws = this.ws = new WebSocket(page.webSocketDebuggerUrl);
+    const timeoutMs = this.options.connectTimeoutMs ?? 10000;
+    await new Promise((resolve, reject) => {
+      const finish = error => {
+        clearTimeout(timer);
+        ws.onopen = ws.onerror = ws.onclose = null;
+        if (!error) return resolve();
+        try { ws.close(); } catch {}
+        reject(error);
+      };
+      const timer = setTimeout(() => finish(Error(`WebSocket 握手超时（${timeoutMs}ms）`)), timeoutMs);
+      ws.onopen = () => finish();
+      ws.onclose = () => finish(Error('WebSocket 握手期间连接提前关闭'));
+      ws.onerror = event => finish(Error(`WebSocket 握手失败：${event?.message || event?.error?.message || '连接错误'}`));
+    });
     this.ws.onmessage = e => {
       const message = JSON.parse(e.data), pending = this.pending.get(message.id);
       if (!pending) return;

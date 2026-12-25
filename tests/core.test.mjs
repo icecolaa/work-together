@@ -1,11 +1,13 @@
-import {test} from 'node:test';
+import {test,after} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
 import {validatePlan,canStart,summarize,ownedPath,boundaryChanges} from '../skills/work-together/scripts/core.mjs';
 const root=fs.mkdtempSync(path.join(os.tmpdir(),'wt-tests-'));
+const tempDirs=[root];
+after(()=>{for(const dir of tempDirs)fs.rmSync(dir,{recursive:true,force:true});});
 const task=(id,files=['out/'+id])=>({id,files,prompt:'write',acceptance:['exists']});
 test('同文件、父子目录和 Windows 大小写重叠禁止并行，独立文件允许',()=>{assert.equal(canStart(task('b',['OUT/a/x.md']),[task('a',['out/a'])],root),false);assert.equal(canStart(task('b',['out/a']),[task('a',['out/a'])],root),false);assert.equal(canStart(task('b'),[task('a')],root),true);});
-test('越界路径及经过外部链接的归属被拒',()=>{assert.throws(()=>ownedPath(root,'../outside'));const external=fs.mkdtempSync(path.join(os.tmpdir(),'wt-external-'));fs.symlinkSync(external,path.join(root,'linked'),process.platform==='win32'?'junction':'dir');assert.throws(()=>ownedPath(root,'linked/a.md'));});
+test('越界路径及经过外部链接的归属被拒',()=>{assert.throws(()=>ownedPath(root,'../outside'));const external=fs.mkdtempSync(path.join(os.tmpdir(),'wt-external-'));tempDirs.push(external);fs.symlinkSync(external,path.join(root,'linked'),process.platform==='win32'?'junction':'dir');assert.throws(()=>ownedPath(root,'linked/a.md'));});
 test('拒绝循环/未知依赖及重复 ID，接受真实 DAG',()=>{const a=task('a'),b={...task('b'),dependsOn:['a']};assert.doesNotThrow(()=>validatePlan({engine:'zcode',concurrency:2,tasks:[a,b]},root));assert.throws(()=>validatePlan({engine:'workbuddy',concurrency:2,tasks:[{...a,dependsOn:['b']},b]},root));assert.throws(()=>validatePlan({engine:'zcode',concurrency:2,tasks:[a,a]},root));});
 test('任务包可逐包指定 engine 实现混排，非法执行器被拒',()=>{assert.doesNotThrow(()=>validatePlan({engine:'zcode',concurrency:2,tasks:[task('a'),{...task('b'),engine:'workbuddy'}]},root));assert.throws(()=>validatePlan({engine:'zcode',concurrency:2,tasks:[{...task('b'),engine:'codex'}]},root));});
 test('执行器不能与主持方相同；主持方缺省为 codex',()=>{assert.throws(()=>validatePlan({engine:'workbuddy',coordinator:'workbuddy',concurrency:2,tasks:[task('a')]},root));assert.throws(()=>validatePlan({engine:'zcode',coordinator:'workbuddy',concurrency:2,tasks:[task('a'),{...task('b'),engine:'workbuddy'}]},root));assert.doesNotThrow(()=>validatePlan({engine:'workbuddy',coordinator:'zcode',concurrency:2,tasks:[task('a')]},root));assert.doesNotThrow(()=>validatePlan({engine:'zcode',concurrency:2,tasks:[task('a')]},root));});

@@ -2,7 +2,7 @@
 name: work-together
 description: 当用户要求 Gemini（Antigravity/Gemini CLI）、Codex/GPT、ZCode、Qoder 或 WorkBuddy 跨模型/跨工具协同工作时使用。支持 Gemini 统筹调度 GPT（codex CLI）完成独立出方案、顾问审方案、归属/worktree 派活、分级限轮审改动与快问五大场景，以及统筹五款免费桌面执行器并行处理项目（含 team 多 worktree、本地消息箱与可选 Gitee Issue/PR 同步）。当前聊天负责目标、取舍与独立验收；仅在当前聊天内部自言自语或调单模型子代理时不使用。
 slug: work-together
-version: 1.10.1
+version: 1.10.2
 displayName: Work Together · Gemini/GPT 与跨工具桌面协作
 summary: 像「老板带员工」一样跨模型协作：支持 Gemini 统筹与实时查看 Codex 执行过程（自动直达 codex:// 桌面会话、实时时间线面板与可选监控窗），内置五大协同场景，并兼容五款免费桌面并行执行、独立 worktree 集成与可选 Gitee 同步。Windows 已验证，macOS 实验性。
 tags: [collaboration, multi-agent, gemini, gpt, codex, desktop-automation, zcode, qoder, workbuddy]

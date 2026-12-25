@@ -3,10 +3,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
 import {spawn, spawnSync, execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {fingerprint, boundaryChanges, ownedPath, atomicJson} from './core.mjs';
-import {EXECUTOR_ORDER, normalizeCoordinator, family, coordinatorLabel} from './executors.mjs';
+import {EXECUTOR_ORDER, normalizeCoordinator, validCoordinator, family, coordinatorLabel} from './executors.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const SKILL_DIR = path.resolve(path.dirname(THIS_FILE), '..');
@@ -196,8 +197,15 @@ export function collectDiffContext(cwd, {base, commit, maxChars = 24000} = {}) {
   return parts.length ? parts.join('\n\n') : '当前工作区相对 HEAD 暂无已跟踪变更（如有未跟踪文件，请先查看工作区）。';
 }
 
+function validateSessionId(sessionId) {
+  if (typeof sessionId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(sessionId)) {
+    throw Error('非法 Codex sessionId（--session）');
+  }
+  return sessionId;
+}
+
 export function codexDeeplink(sessionId) {
-  return sessionId ? `codex://threads/${sessionId}` : null;
+  return sessionId == null ? null : `codex://threads/${validateSessionId(sessionId)}`;
 }
 
 export function findCodexRolloutFile(sessionId, codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex')) {
@@ -262,8 +270,8 @@ export async function waitForCodexThreadReady(sessionId, {
 }
 
 function isPidAlive(pid) {
-  if (!pid || !Number.isInteger(pid)) return false;
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
 }
 
 function clipText(value, max = 180) {
@@ -386,6 +394,9 @@ export function renderLiveMarkdown(state) {
 }
 
 export function openUrlInOs(url) {
+  const prefix = 'codex://threads/';
+  if (typeof url !== 'string' || !url.startsWith(prefix)) throw Error('非法 Codex URL');
+  validateSessionId(url.slice(prefix.length));
   if (process.platform === 'win32') {
     const child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', '""', url], {
       detached: true, stdio: 'ignore', windowsHide: true
@@ -403,13 +414,18 @@ export function openUrlInOs(url) {
   return {opened: true, method: 'xdg-open', target: url};
 }
 
+export function escapePowerShellLiteral(value) {
+  // Windows PowerShell treats curly single quotes (‘ ’ ‚ ‛) as single-quote string delimiters too.
+  return String(value).replace(/[\r\n]/g, '').replace(/['\u2018\u2019\u201A\u201B]/g, '$&$&');
+}
+
 export function openLiveMonitorWindow(progressFile, title, stateFile) {
   if (process.platform === 'win32') {
     const dir = path.dirname(progressFile);
     const scriptPath = path.join(dir, 'watch.ps1');
-    const escapedPath = progressFile.replace(/'/g, "''");
-    const escapedState = (stateFile || path.join(dir, 'state.json')).replace(/'/g, "''");
-    const escapedTitle = String(title || 'Work Together · Codex 实时过程').replace(/'/g, "''");
+    const escapedPath = escapePowerShellLiteral(progressFile);
+    const escapedState = escapePowerShellLiteral(stateFile || path.join(dir, 'state.json'));
+    const escapedTitle = escapePowerShellLiteral(title || 'Work Together · Codex 实时过程');
     const scriptBody = [
       'chcp 65001 > $null',
       '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
@@ -422,6 +438,7 @@ export function openLiveMonitorWindow(progressFile, title, stateFile) {
       '$seen = 0',
       'while ($true) {',
       `  $raw = Get-Content -LiteralPath '${escapedPath}' -Encoding UTF8 -Raw -ErrorAction SilentlyContinue`,
+      '  if ($raw -and $raw.Length -lt $seen) { $seen = 0 }',
       '  if ($raw -and $raw.Length -gt $seen) {',
       '    Write-Host -NoNewline $raw.Substring($seen)',
       '    $seen = $raw.Length',
@@ -434,8 +451,16 @@ export function openLiveMonitorWindow(progressFile, title, stateFile) {
       '        if ($raw2 -and $raw2.Length -gt $seen) { Write-Host -NoNewline $raw2.Substring($seen) }',
       `        Write-Host ''`,
       `        Write-Host ('=== 执行结束 (' + $st.status + ') ===') -ForegroundColor Green`,
+      `        if ($st.error) { Write-Host $st.error -ForegroundColor Red }`,
       `        if ($st.deeplink) { Write-Host ('Codex 桌面端直达: ' + $st.deeplink) -ForegroundColor Cyan }`,
       `        if ($st.sessionId) { Write-Host ('交互终端接管: codex resume ' + $st.sessionId) -ForegroundColor Cyan }`,
+      '        break',
+      '      }',
+      '      $processIds = @($st.runnerPid, $st.pid) | Where-Object { $_ -gt 0 }',
+      '      if ($processIds -and !(Get-Process -Id $processIds -ErrorAction SilentlyContinue)) {',
+      `        $latest = Get-Content -LiteralPath '${escapedState}' -Encoding UTF8 -Raw | ConvertFrom-Json`,
+      '        if ($latest.status -ne $st.status -or $latest.runnerPid -ne $st.runnerPid -or $latest.pid -ne $st.pid) { continue }',
+      `        Write-Host '运行进程已退出，未写入终态' -ForegroundColor Red`,
       '        break',
       '      }',
       '    } catch {}',
@@ -456,12 +481,13 @@ export function openLiveMonitorWindow(progressFile, title, stateFile) {
 
 export function openCodexTuiWindow({codexBin, sessionId, workDir, title, castDir}) {
   if (!sessionId) throw Error('尚未获得 Codex sessionId，无法打开交互终端');
+  validateSessionId(sessionId);
   if (process.platform === 'win32') {
     const dir = castDir || os.tmpdir();
     const scriptPath = path.join(dir, `open-tui-${sessionId.slice(0, 8)}.ps1`);
-    const escapedBin = codexBin.replace(/'/g, "''");
-    const escapedDir = workDir.replace(/'/g, "''");
-    const escapedTitle = String(title || `Codex Session ${sessionId}`).replace(/'/g, "''");
+    const escapedBin = escapePowerShellLiteral(codexBin);
+    const escapedDir = escapePowerShellLiteral(workDir);
+    const escapedTitle = escapePowerShellLiteral(title || `Codex Session ${sessionId}`);
     const scriptBody = [
       'chcp 65001 > $null',
       '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
@@ -504,6 +530,8 @@ export function buildCastPlan({
   if (!scene) throw Error(`未知场景：${sceneId}；可用场景：${scenes.map(s => s.id).join(', ')}`);
 
   const coordinator = normalizeCoordinator(me);
+  if (!validCoordinator(coordinator)) throw Error(`无效的主助手 --me：${me}`);
+  if (session != null) validateSessionId(session);
   const normalizedTarget = normalizeCoordinator(target);
   if (normalizedTarget !== 'codex') {
     throw Error(`cast.mjs 目前直接调度 codex（GPT CLI）；桌面执行器（${EXECUTOR_ORDER.join(' / ')}）请使用 workflow.mjs 或 team.mjs`);
@@ -526,12 +554,10 @@ export function buildCastPlan({
     throw Error(`view 必须为 ${VALID_VIEWS.join(' / ')}`);
   }
 
-  const sandbox = sandboxOverride || (scene.access === 'write' ? 'workspace-write' : 'read-only');
+  // An explicit --sandbox takes precedence over the scene default.
+  const sandbox = sandboxOverride ?? (scene.access === 'write' ? 'workspace-write' : 'read-only');
   if (!['read-only', 'workspace-write', 'danger-full-access'].includes(sandbox)) {
     throw Error('sandbox 必须为 read-only / workspace-write / danger-full-access');
-  }
-  if (scene.access === 'read' && sandbox !== 'read-only' && !sandboxOverride) {
-    throw Error(`只读场景 ${scene.id} 必须使用 read-only 沙箱`);
   }
   if (approval && !['never', 'on-request', 'auto-review'].includes(approval)) {
     throw Error('approval 必须为 never / on-request / auto-review');
@@ -587,7 +613,7 @@ export function buildCodexArgs(plan, {workDir, replyFile}) {
     args.push('resume');
     if (plan.model) args.push('-m', plan.model);
     if (plan.effort) args.push('-c', `model_reasoning_effort=${plan.effort}`);
-    if (plan.approval === 'never') args.push('-c', 'approval_policy=never');
+    if (plan.approval === 'never' || plan.approval === 'on-request') args.push('-c', `approval_policy=${plan.approval}`);
     else if (plan.approval === 'auto-review') args.push('-c', 'approvals_reviewer=auto_review');
     args.push('--skip-git-repo-check', '--json', '-o', replyFile, plan.session, '-');
     return args;
@@ -595,7 +621,7 @@ export function buildCodexArgs(plan, {workDir, replyFile}) {
   args.push('-s', plan.sandbox, '-C', workDir, '--skip-git-repo-check', '--json', '-o', replyFile);
   if (plan.model) args.push('-m', plan.model);
   if (plan.effort) args.push('-c', `model_reasoning_effort=${plan.effort}`);
-  if (plan.approval === 'never') args.push('-c', 'approval_policy=never');
+  if (plan.approval === 'never' || plan.approval === 'on-request') args.push('-c', `approval_policy=${plan.approval}`);
   else if (plan.approval === 'auto-review') args.push('--approve-for-me');
   args.push('-');
   return args;
@@ -609,11 +635,67 @@ function formatClock(date = new Date()) {
   return date.toTimeString().slice(0, 8);
 }
 
+function quoteShellLiteral(value) {
+  return process.platform === 'win32'
+    ? `'${escapePowerShellLiteral(value)}'`
+    : `'${String(value).replace(/'/g, "'\\''")}'`;
+}
+
+export function validateRunId(runId) {
+  if (typeof runId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(runId) || /^latest\.json$/i.test(runId)) {
+    throw Error('非法 runId（--run-id 必须是安全的单级名称）');
+  }
+  return runId;
+}
+
+function resolveCastRoot(root) {
+  const resolvedRoot = fs.realpathSync(root);
+  ownedPath(resolvedRoot, path.join('.work-together', 'cast'));
+  const wtDir = path.join(resolvedRoot, '.work-together');
+  const castRoot = path.join(wtDir, 'cast');
+  if (fs.lstatSync(wtDir, {throwIfNoEntry: false})?.isSymbolicLink() || fs.lstatSync(castRoot, {throwIfNoEntry: false})?.isSymbolicLink()) {
+    throw Error('非法运行目录：.work-together 或 cast 不能为符号链接');
+  }
+  return {resolvedRoot, castRoot};
+}
+
+function resolveRunDir(root, castRoot, runId) {
+  const safeId = validateRunId(runId);
+  const {resolvedRoot} = resolveCastRoot(root);
+  ownedPath(resolvedRoot, path.join('.work-together', 'cast', safeId));
+  const dir = path.resolve(castRoot, safeId);
+  if (path.dirname(dir) !== path.resolve(castRoot) || fs.lstatSync(dir, {throwIfNoEntry: false})?.isSymbolicLink()) {
+    throw Error('非法 runId：运行目录越界或为符号链接');
+  }
+  return dir;
+}
+
+function defaultRunId(sceneId, round) {
+  const slug = String(sceneId || '').replace(/[^A-Za-z0-9_-]+/g, '').slice(0, 32) || 'scene';
+  return `${slug}-r${round}-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`;
+}
+
+function createRunDir(castRoot, castDir) {
+  fs.mkdirSync(castRoot, {recursive: true});
+  try {
+    fs.mkdirSync(castDir);
+  } catch (error) {
+    if (error.code === 'EEXIST') throw Error(`运行目录已存在：${castDir}`);
+    throw error;
+  }
+}
+
+function ownedDetachedState(stateFile, runId) {
+  if (!fs.existsSync(stateFile)) return null;
+  const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+  return state.runId === runId && state.detached === true && state.runnerPid === process.pid ? state : null;
+}
+
 export async function runCast(options) {
   const plan = buildCastPlan(options);
-  const runId = options.runId || `${plan.scene.id}-r${plan.round}-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`;
+  const runId = options.runId ?? defaultRunId(plan.scene.id, plan.round);
   const castRoot = path.join(plan.root, '.work-together', 'cast');
-  const castDir = path.join(castRoot, runId);
+  const castDir = resolveRunDir(plan.root, castRoot, runId);
   const promptFile = path.join(castDir, 'prompt.md');
   const replyFile = path.join(castDir, 'reply.md');
   const eventsFile = path.join(castDir, 'events.jsonl');
@@ -651,10 +733,13 @@ export async function runCast(options) {
     };
   }
 
+  const precreated = options.allowPrecreated ? ownedDetachedState(stateFile, runId) : null;
+  if (options.allowPrecreated && precreated?.status !== 'starting') throw Error('后台运行目录与启动进程不匹配');
+  if (!precreated && fs.existsSync(castDir)) throw Error(`运行目录已存在：${castDir}`);
   const probe = probeCodex(options.codexBin);
   if (!probe.available) throw Error(`codex CLI 不可用：${probe.error}`);
 
-  fs.mkdirSync(castDir, {recursive: true});
+  if (!precreated) createRunDir(castRoot, castDir);
   if (plan.worktree) {
     const top = safeGit(plan.root, ['rev-parse', '--show-toplevel']);
     if (!top.ok) throw Error('--worktree 需要在 Git 仓库内使用');
@@ -670,18 +755,20 @@ export async function runCast(options) {
   }
 
   fs.writeFileSync(promptFile, plan.prompt, 'utf8');
-  fs.writeFileSync(progressFile, '', 'utf8');
+  if (!fs.existsSync(progressFile)) fs.writeFileSync(progressFile, '', 'utf8');
   fs.writeFileSync(eventsFile, '', 'utf8');
 
   const shouldCheckBoundary = plan.files.length > 0 && plan.sandbox !== 'read-only';
   const before = shouldCheckBoundary ? fingerprint(workDir) : null;
   const codexArgs = buildCodexArgs(plan, {workDir, replyFile});
-  const startedAt = new Date().toISOString();
+  const startedAt = precreated?.startedAt ?? new Date().toISOString();
   const startedMs = Date.now();
 
   const liveState = {
     runId,
     status: 'starting',
+    detached: Boolean(precreated),
+    runnerPid: process.pid,
     pid: null,
     scene: plan.scene.id,
     sceneName: plan.scene.name,
@@ -699,9 +786,9 @@ export async function runCast(options) {
     deeplink: codexDeeplink(plan.session),
     startedAt,
     updatedAt: startedAt,
-    stepsCount: 0,
-    lastStep: null,
-    recentSteps: [],
+    stepsCount: precreated?.stepsCount ?? 0,
+    lastStep: precreated?.lastStep ?? null,
+    recentSteps: precreated?.recentSteps ?? [],
     visibility: {mode: plan.view, appOpened: false, windowOpened: false},
     promptFile: path.relative(plan.root, promptFile),
     replyFile: path.relative(plan.root, replyFile),
@@ -713,9 +800,9 @@ export async function runCast(options) {
 
   const persistLive = () => {
     liveState.updatedAt = new Date().toISOString();
-    atomicJson(stateFile, liveState);
     atomicJson(latestFile, {runId, scene: liveState.scene, status: liveState.status, sessionId: liveState.sessionId, deeplink: liveState.deeplink, updatedAt: liveState.updatedAt});
     fs.writeFileSync(liveFile, renderLiveMarkdown(liveState), 'utf8');
+    atomicJson(stateFile, liveState);
   };
 
   const emitProgress = (line) => {
@@ -738,7 +825,7 @@ export async function runCast(options) {
   const wantWindow = allowUi && (plan.view === 'window' || plan.view === 'both' || (plan.view === 'auto' && process.platform === 'win32'));
   const wantAppAfterExit = allowUi && (plan.view === 'app' || plan.view === 'both' || (plan.view === 'auto' && (probe.desktopProtocol || Boolean(options.opener))));
 
-  emitProgress(`启动 Codex（场景：${plan.scene.name} 第 ${plan.round}/${plan.maxRounds} 轮 | 沙箱：${plan.sandbox} | 目录：${workDir}）`);
+  emitProgress(`启动 Codex（场景：${plan.scene.name} 第 ${plan.round}/${plan.scene.maxRounds} 轮 | 沙箱：${plan.sandbox} | 目录：${workDir}）`);
   if (wantWindow) {
     try {
       const winRes = opener.openWindow(progressFile, `[Work Together · Codex] ${plan.scene.name} (${runId})`, stateFile);
@@ -784,8 +871,8 @@ export async function runCast(options) {
         const evt = JSON.parse(trimmed);
         const sid = evt.thread_id || evt.session_id || evt.session?.id;
         if (sid && !liveState.sessionId) {
-          liveState.sessionId = sid;
           liveState.deeplink = codexDeeplink(sid);
+          liveState.sessionId = sid;
         }
         const formatted = formatCodexEvent(evt);
         if (formatted) emitProgress(formatted.text);
@@ -842,7 +929,7 @@ export async function runCast(options) {
   const durationMs = Date.now() - startedMs;
   const {sessionId: extractedSid, reply} = extractCodexOutput(execResult.stdout, replyFile);
   const finalSessionId = liveState.sessionId || extractedSid || plan.session || null;
-  if (reply && !fs.existsSync(replyFile)) fs.writeFileSync(replyFile, reply + '\n', 'utf8');
+  if (!fs.existsSync(replyFile)) fs.writeFileSync(replyFile, reply ? reply + '\n' : '', 'utf8');
 
   let changedFiles = [];
   let boundaryViolations = [];
@@ -862,7 +949,6 @@ export async function runCast(options) {
         ? `存在归属清单外变更：${boundaryViolations.join(', ')}`
         : null;
 
-  liveState.status = finalStatus;
   liveState.sessionId = finalSessionId;
   liveState.deeplink = codexDeeplink(finalSessionId);
   liveState.durationMs = durationMs;
@@ -937,15 +1023,17 @@ export async function runCast(options) {
     reply
   };
   atomicJson(metaFile, result);
+  liveState.status = finalStatus;
+  persistLive();
   return result;
 }
 
 export function listRuns(root, limit = 15) {
-  const castRoot = path.join(fs.realpathSync(root), '.work-together', 'cast');
+  const {resolvedRoot, castRoot} = resolveCastRoot(root);
   if (!fs.existsSync(castRoot)) return [];
   const rows = [];
   for (const entry of fs.readdirSync(castRoot, {withFileTypes: true})) {
-    if (!entry.isDirectory()) continue;
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     const dir = path.join(castRoot, entry.name);
     const stateFile = path.join(dir, 'state.json');
     const metaFile = path.join(dir, 'meta.json');
@@ -964,7 +1052,7 @@ export function listRuns(root, limit = 15) {
         updatedAt: data.updatedAt || null,
         stepsCount: data.stepsCount || 0,
         lastStep: data.lastStep || null,
-        liveFile: data.liveFile || path.relative(fs.realpathSync(root), path.join(dir, 'LIVE.md'))
+        liveFile: data.liveFile || path.relative(resolvedRoot, path.join(dir, 'LIVE.md'))
       });
     } catch {}
   }
@@ -972,8 +1060,7 @@ export function listRuns(root, limit = 15) {
 }
 
 export function readRun(root, runId) {
-  const resolvedRoot = fs.realpathSync(root);
-  const castRoot = path.join(resolvedRoot, '.work-together', 'cast');
+  const {resolvedRoot, castRoot} = resolveCastRoot(root);
   let id = runId;
   if (!id) {
     const latestFile = path.join(castRoot, 'latest.json');
@@ -981,7 +1068,7 @@ export function readRun(root, runId) {
     else id = listRuns(resolvedRoot, 1)[0]?.runId;
   }
   if (!id) throw Error('当前项目还没有 cast 运行记录');
-  const dir = path.join(castRoot, id);
+  const dir = resolveRunDir(resolvedRoot, castRoot, id);
   const stateFile = path.join(dir, 'state.json');
   const metaFile = path.join(dir, 'meta.json');
   if (!fs.existsSync(stateFile) && !fs.existsSync(metaFile)) throw Error(`找不到 cast 运行记录：${id}`);
@@ -990,6 +1077,7 @@ export function readRun(root, runId) {
   return {
     ...state,
     ...meta,
+    status: state.status ?? meta.status,
     runId: id,
     dir,
     deeplink: meta.deeplink || state.deeplink || codexDeeplink(meta.sessionId || state.sessionId),
@@ -1002,7 +1090,7 @@ export function readRun(root, runId) {
 export function openRun(root, runId, {tui = false, appDir = false, window = false, forceApp = false, dryRun = false, codexBin, opener} = {}) {
   const run = readRun(root, runId);
   const ops = opener || {openUrl: openUrlInOs, openWindow: openLiveMonitorWindow, openTui: openCodexTuiWindow};
-  const runningNow = !TERMINAL_STATUSES.has(run.status) && isPidAlive(run.pid);
+  const runningNow = !TERMINAL_STATUSES.has(run.status) && (isPidAlive(run.runnerPid) || isPidAlive(run.pid));
   if (window) {
     const info = dryRun ? {opened: false, dryRun: true, target: run.progressAbs} : ops.openWindow(run.progressAbs, `[Work Together · Codex] ${run.sceneName || run.scene} (${run.runId})`, path.join(run.dir, 'state.json'));
     return {runId: run.runId, mode: 'window', progressFile: run.progressAbs, liveFile: run.liveAbs, ...info};
@@ -1054,54 +1142,102 @@ export function openRun(root, runId, {tui = false, appDir = false, window = fals
 export async function watchRun(root, runId, {pollMs = 400, out = text => process.stdout.write(text)} = {}) {
   const initial = readRun(root, runId);
   let offset = 0;
+  const exited = run => (run.runnerPid || run.pid) && !isPidAlive(run.runnerPid) && !isPidAlive(run.pid);
   for (;;) {
+    let current = readRun(root, initial.runId);
+    // A runner can finish between reading state and probing its PID.
+    const recheck = !TERMINAL_STATUSES.has(current.status) && exited(current);
+    if (recheck) current = readRun(root, initial.runId);
     if (fs.existsSync(initial.progressAbs)) {
       const content = fs.readFileSync(initial.progressAbs, 'utf8');
+      if (content.length < offset) offset = 0;
       if (content.length > offset) {
         out(content.slice(offset));
         offset = content.length;
       }
     }
-    const current = readRun(root, initial.runId);
     if (TERMINAL_STATUSES.has(current.status)) return current;
+    if (recheck && exited(current)) {
+      const error = '运行进程已退出，未写入终态';
+      out(`${error}（${initial.runId}）\n`);
+      return {...current, ok: false, status: 'failed', error};
+    }
     await new Promise(r => setTimeout(r, pollMs));
   }
 }
 
 export function startDetachedCast(root, rawArgv) {
-  const resolvedRoot = fs.realpathSync(root);
-  const runId = `detached-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`;
+  const {flags, positional} = parseArgs(rawArgv);
+  if (positional.length > 2) throw Error(`多余的位置参数：${positional.slice(2).join(' ')}`);
+  if (flags['dry-run']) throw Error('--detach 不能与 --dry-run 同时使用');
+  const plan = buildCastPlan(runOptions(root, positional[1], flags));
+  const resolvedRoot = plan.root;
+  const runId = flags['run-id'] ?? `detached-${new Date().toISOString().replace(/[:.]/g, '').slice(0, 15)}-${randomUUID().slice(0, 6)}`;
   const castRoot = path.join(resolvedRoot, '.work-together', 'cast');
-  const castDir = path.join(castRoot, runId);
-  fs.mkdirSync(castDir, {recursive: true});
+  const castDir = resolveRunDir(resolvedRoot, castRoot, runId);
+  createRunDir(castRoot, castDir);
   const now = new Date().toISOString();
   const stateFile = path.join(castDir, 'state.json');
   const progressFile = path.join(castDir, 'progress.log');
   const liveFile = path.join(castDir, 'LIVE.md');
-  fs.writeFileSync(progressFile, `[${formatClock()}] 后台进程启动中（${runId}）…\n`, 'utf8');
-  atomicJson(stateFile, {
-    runId, status: 'starting', pid: null, scene: 'pending', sceneName: '启动中',
-    round: 1, maxRounds: 1, coordinator: 'gemini', sandbox: 'read-only',
+  const firstStep = `[${formatClock()}] 后台进程启动中（${runId}）…`;
+  fs.writeFileSync(progressFile, firstStep + '\n', 'utf8');
+  const state = {
+    runId, detached: true, status: 'starting', pid: null, scene: plan.scene.id, sceneName: plan.scene.name,
+    round: plan.round, maxRounds: plan.scene.maxRounds, coordinator: plan.coordinator, sandbox: plan.sandbox,
     workDir: resolvedRoot, sessionId: null, deeplink: null, startedAt: now, updatedAt: now,
-    stepsCount: 1, lastStep: `[${formatClock()}] 后台进程启动中（${runId}）…`,
-    recentSteps: [`[${formatClock()}] 后台进程启动中（${runId}）…`],
+    stepsCount: 1, lastStep: firstStep, recentSteps: [firstStep],
     progressFile: path.relative(resolvedRoot, progressFile),
     liveFile: path.relative(resolvedRoot, liveFile),
     stateFile: path.relative(resolvedRoot, stateFile)
-  });
-  atomicJson(path.join(castRoot, 'latest.json'), {runId, status: 'starting', sessionId: null, deeplink: null, updatedAt: now});
-  const childArgs = [THIS_FILE, ...rawArgv.filter(a => a !== '--detach'), '--run-id', runId];
-  const outFd = fs.openSync(path.join(castDir, 'detached.out.log'), 'a');
-  const errFd = fs.openSync(path.join(castDir, 'detached.err.log'), 'a');
-  const child = spawn(process.execPath, childArgs, {
-    cwd: resolvedRoot,
-    detached: true,
-    stdio: ['ignore', outFd, errFd],
-    windowsHide: true
-  });
-  child.unref();
-  fs.closeSync(outFd);
-  fs.closeSync(errFd);
+  };
+  const args = rawArgv.map((arg, i) => {
+    const flag = rawArgv[i - 1];
+    if (flag === '--root') return resolvedRoot;
+    if (flag === '--task-file') return path.resolve(arg);
+    if (flag === '--task' && arg.startsWith('@') && fs.existsSync(path.resolve(arg.slice(1)))) return '@' + path.resolve(arg.slice(1));
+    return arg;
+  }).filter(arg => arg !== '--detach');
+  if (!flags['run-id']) args.push('--run-id', runId);
+  let child, outFd, errFd, handedOff = false, stateWritten = false;
+  try {
+    outFd = fs.openSync(path.join(castDir, 'detached.out.log'), 'a');
+    errFd = fs.openSync(path.join(castDir, 'detached.err.log'), 'a');
+    child = spawn(process.execPath, [THIS_FILE, ...args], {
+      cwd: resolvedRoot,
+      detached: true,
+      env: {...process.env, WT_CAST_DETACHED_RUN_ID: runId},
+      stdio: ['pipe', outFd, errFd],
+      windowsHide: true
+    });
+    if (!child.pid) {
+      child.once('error', () => {});
+      throw Error('无法启动后台进程');
+    }
+    state.runnerPid = child.pid;
+    atomicJson(stateFile, state);
+    stateWritten = true;
+    atomicJson(path.join(castRoot, 'latest.json'), {runId, scene: state.scene, status: 'starting', sessionId: null, deeplink: null, updatedAt: now});
+    fs.writeFileSync(liveFile, renderLiveMarkdown(state), 'utf8');
+    handedOff = true;
+  } catch (error) {
+    if (stateWritten) {
+      try {
+        atomicJson(stateFile, {...state, status: 'failed', error: error.message, updatedAt: new Date().toISOString()});
+      } catch {}
+    }
+    throw error;
+  } finally {
+    // Only transfer execution with explicit 'go' token after parent metadata is fully published.
+    if (handedOff) child?.stdin?.end('go\n');
+    else {
+      try { child?.stdin?.end('abort\n'); } catch {}
+      try { child?.kill(); } catch {}
+    }
+    child?.unref();
+    if (outFd !== undefined) fs.closeSync(outFd);
+    if (errFd !== undefined) fs.closeSync(errFd);
+  }
   return {
     ok: true,
     detached: true,
@@ -1110,14 +1246,15 @@ export function startDetachedCast(root, rawArgv) {
     stateFile: path.relative(resolvedRoot, stateFile),
     progressFile: path.relative(resolvedRoot, progressFile),
     liveFile: path.relative(resolvedRoot, liveFile),
-    watchCommand: `node ${JSON.stringify(THIS_FILE)} watch ${runId}`,
-    openCommand: `node ${JSON.stringify(THIS_FILE)} open ${runId}`
+    watchCommand: `node ${quoteShellLiteral(THIS_FILE)} watch ${runId} --root ${quoteShellLiteral(resolvedRoot)}`,
+    openCommand: `node ${quoteShellLiteral(THIS_FILE)} open ${runId} --root ${quoteShellLiteral(resolvedRoot)}`
   };
 }
 
 export function inspectEnvironment({root, me = process.env.WT_COORDINATOR || 'gemini', codexBin} = {}) {
   const resolvedRoot = fs.realpathSync(root || process.cwd());
   const coordinator = normalizeCoordinator(me);
+  if (!validCoordinator(coordinator)) throw Error(`无效的主助手 --me：${me}`);
   const codex = probeCodex(codexBin);
   const scenes = loadScenes(resolvedRoot);
   const members = [
@@ -1144,6 +1281,10 @@ export function inspectEnvironment({root, me = process.env.WT_COORDINATOR || 'ge
 function parseArgs(argv) {
   const flags = {};
   const positional = [];
+  const booleanFlags = new Set([
+    '--help', '--json', '--dry-run', '--worktree', '--diff', '--no-open',
+    '--window', '--stream', '--detach', '--tui', '--app-dir', '--force-app'
+  ]);
   const valueFlags = new Set([
     '--me', '--target', '--model', '--effort', '--round', '--session', '--files',
     '--task', '--task-file', '--base', '--commit', '--root', '--sandbox', '--timeout',
@@ -1153,16 +1294,59 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (valueFlags.has(arg)) {
       const val = argv[i + 1];
-      if (val === undefined) throw Error(`参数缺值：${arg}`);
-      flags[arg.slice(2)] = val;
+      if (!val?.trim() || val.startsWith('--') || (arg !== '--task' && /^-[A-Za-z]/.test(val))) throw Error(`参数缺值：${arg}`);
+      const key = arg.slice(2);
+      if (['round', 'timeout', 'limit'].includes(key)) {
+        const n = Number(val);
+        if (!/^\d+$/.test(val) || !Number.isSafeInteger(n) || n < 1) throw Error(`${arg} 必须为正整数`);
+        if (key === 'timeout' && n > 2147483647) throw Error('--timeout 超出定时器范围');
+        flags[key] = n;
+      } else if (key === 'files') {
+        flags.files = val.split(',').map(s => s.trim()).filter(Boolean);
+        if (!flags.files.length) throw Error('--files 不能为空');
+      } else {
+        flags[key] = key === 'run-id' ? validateRunId(val) : val;
+      }
       i++;
-    } else if (arg.startsWith('--')) {
+    } else if (booleanFlags.has(arg)) {
       flags[arg.slice(2)] = true;
+    } else if (arg.startsWith('-') && arg !== '-') {
+      throw Error(`未知参数：${arg}`);
     } else {
       positional.push(arg);
     }
   }
   return {flags, positional};
+}
+
+function runOptions(root, sceneId, flags) {
+  let task = flags.task || '';
+  if (flags['task-file']) task = fs.readFileSync(path.resolve(flags['task-file']), 'utf8');
+  else if (task.startsWith('@') && fs.existsSync(path.resolve(task.slice(1)))) {
+    task = fs.readFileSync(path.resolve(task.slice(1)), 'utf8');
+  }
+  return {
+    root, sceneId, task,
+    runId: flags['run-id'],
+    me: flags.me,
+    target: flags.target,
+    model: flags.model,
+    effort: flags.effort,
+    approval: flags.approval,
+    view: flags['no-open'] ? 'none' : flags.view || (flags.window ? 'both' : 'auto'),
+    noOpen: Boolean(flags['no-open']),
+    stream: Boolean(flags.stream || !flags.json),
+    round: flags.round,
+    session: flags.session,
+    files: flags.files,
+    worktree: Boolean(flags.worktree),
+    diff: Boolean(flags.diff),
+    base: flags.base,
+    commit: flags.commit,
+    sandboxOverride: flags.sandbox,
+    timeoutMs: flags.timeout,
+    dryRun: Boolean(flags['dry-run'])
+  };
 }
 
 function printHelp() {
@@ -1176,12 +1360,13 @@ function printHelp() {
     '  node scripts/cast.mjs run <plan|check|work|review|ask|自定义场景> --task <内容或@文件> [选项]',
     '  node scripts/cast.mjs status [runId] [--json]       查看实时状态、sessionId、codex:// 链接与最近步骤',
     '  node scripts/cast.mjs watch [runId]                 实时流式跟踪 Codex 执行过程直至结束',
-    '  node scripts/cast.mjs open [runId] [--window|--tui|--app-dir]  在 Codex 桌面端/实时窗/交互终端打开该会话',
+    '  node scripts/cast.mjs open [runId] [--window|--tui|--app-dir|--force-app]  打开该会话',
     '  node scripts/cast.mjs list [--limit 15] [--json]    列出最近运行记录与 codex:// 链接',
     '',
     '常用选项：',
     '  --me <gemini|codex|...>      声明当前主助手（默认 gemini），防止调用同族自己',
-    '  --view <auto|app|window|both|none>  实时可见模式（默认 auto：流式记录 + 自动拉起 codex://threads/<id>；both 同时开实时监控窗）',
+    '  --view <auto|app|window|both|none>  默认 auto 在 Windows 启动实时监控窗，执行结束且会话就绪后自动拉起 codex://threads/<id>',
+    '  open --force-app             运行中强制尝试打开桌面端，可能出现 thread not loaded',
     '  --window / --no-open         快捷切换实时监控窗 / 静默不弹窗',
     '  --stream                     将每一步思考/命令/文件变更实时打印到 stderr',
     '  --detach                     后台启动执行并立即返回 runId，配合 watch / open / status 跟进',
@@ -1199,15 +1384,20 @@ function printHelp() {
   ].join('\n'));
 }
 
-async function main() {
+async function main(detachedRunId) {
   const rawArgv = process.argv.slice(2);
   const {flags, positional} = parseArgs(rawArgv);
   const [cmd = 'help', ...rest] = positional;
   const root = flags.root ? path.resolve(flags.root) : process.cwd();
 
+  const assertMaxArgs = (max) => {
+    if (rest.length > max) throw Error(`多余的位置参数：${rest.slice(max).join(' ')}`);
+  };
+
   if (cmd === 'help' || flags.help) { printHelp(); return; }
 
   if (cmd === 'show') {
+    assertMaxArgs(0);
     const info = inspectEnvironment({root, me: flags.me || process.env.WT_COORDINATOR || 'gemini'});
     if (flags.json) { console.log(JSON.stringify(info, null, 2)); return; }
     console.log(`主助手（你自己）：${info.coordinatorLabel}（${info.coordinator}）`);
@@ -1228,6 +1418,7 @@ async function main() {
   }
 
   if (cmd === 'doctor') {
+    assertMaxArgs(0);
     const codex = probeCodex();
     const gitStatus = safeGit(root, ['rev-parse', '--is-inside-work-tree']);
     const report = {codex, gitRepo: gitStatus.ok && gitStatus.out === 'true', root: fs.realpathSync(root)};
@@ -1242,6 +1433,7 @@ async function main() {
   }
 
   if (cmd === 'scenes') {
+    assertMaxArgs(0);
     const scenes = loadScenes(fs.realpathSync(root));
     if (flags.json) console.log(JSON.stringify(scenes, null, 2));
     else for (const s of scenes) console.log(`${s.no}. ${s.id} (${s.name}) [${s.access}, max_rounds=${s.maxRounds}, ${s.origin}] — ${s.gist}`);
@@ -1249,7 +1441,8 @@ async function main() {
   }
 
   if (cmd === 'list') {
-    const rows = listRuns(root, flags.limit ? Number(flags.limit) : 15);
+    assertMaxArgs(0);
+    const rows = listRuns(root, flags.limit ?? 15);
     if (flags.json) { console.log(JSON.stringify(rows, null, 2)); return; }
     if (!rows.length) { console.log('当前项目还没有 cast 运行记录。'); return; }
     for (const r of rows) {
@@ -1259,6 +1452,7 @@ async function main() {
   }
 
   if (cmd === 'status') {
+    assertMaxArgs(1);
     const run = readRun(root, rest[0]);
     if (flags.json) { console.log(JSON.stringify(run, null, 2)); return; }
     console.log(`runId: ${run.runId} | 场景: ${run.sceneName || run.scene} | 状态: ${run.status}`);
@@ -1274,6 +1468,7 @@ async function main() {
   }
 
   if (cmd === 'open') {
+    assertMaxArgs(1);
     const res = openRun(root, rest[0], {
       tui: Boolean(flags.tui),
       appDir: Boolean(flags['app-dir']),
@@ -1286,6 +1481,7 @@ async function main() {
   }
 
   if (cmd === 'watch') {
+    assertMaxArgs(1);
     const finalRun = await watchRun(root, rest[0]);
     if (finalRun.status === 'boundary_violation') process.exitCode = 2;
     else if (finalRun.status !== 'completed') process.exitCode = 1;
@@ -1293,44 +1489,14 @@ async function main() {
   }
 
   if (cmd === 'run') {
+    assertMaxArgs(1);
     if (flags.detach) {
-      if (flags['dry-run']) throw Error('--detach 不能与 --dry-run 同时使用');
       const info = startDetachedCast(root, rawArgv);
       console.log(JSON.stringify(info, null, 2));
       return;
     }
-    const sceneId = rest[0];
-    let taskText = flags['task-file'] ? fs.readFileSync(path.resolve(flags['task-file']), 'utf8') : flags.task || '';
-    if (taskText.startsWith('@') && fs.existsSync(path.resolve(taskText.slice(1)))) {
-      taskText = fs.readFileSync(path.resolve(taskText.slice(1)), 'utf8');
-    }
-    let view = flags.view || 'auto';
-    if (flags['no-open']) view = 'none';
-    else if (flags.window && !flags.view) view = 'both';
-    const result = await runCast({
-      root,
-      runId: flags['run-id'],
-      sceneId,
-      task: taskText,
-      me: flags.me || process.env.WT_COORDINATOR || 'gemini',
-      target: flags.target || 'codex',
-      model: flags.model,
-      effort: flags.effort,
-      approval: flags.approval,
-      view,
-      noOpen: Boolean(flags['no-open']),
-      stream: flags.stream !== undefined ? Boolean(flags.stream) : !flags.json,
-      round: flags.round ? Number(flags.round) : 1,
-      session: flags.session,
-      files: flags.files ? String(flags.files).split(',').map(s => s.trim()).filter(Boolean) : [],
-      worktree: Boolean(flags.worktree),
-      diff: Boolean(flags.diff),
-      base: flags.base,
-      commit: flags.commit,
-      sandboxOverride: flags.sandbox,
-      timeoutMs: flags.timeout ? Number(flags.timeout) : undefined,
-      dryRun: Boolean(flags['dry-run'])
-    });
+    const options = runOptions(root, rest[0], flags);
+    const result = await runCast({...options, allowPrecreated: Boolean(detachedRunId && detachedRunId === options.runId)});
     if (flags.json || flags['dry-run']) {
       console.log(JSON.stringify(result, null, 2));
     } else {
@@ -1354,5 +1520,50 @@ async function main() {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === THIS_FILE) {
-  main().catch(error => { console.error(error.message); process.exitCode = 1; });
+  const detachedRunId = process.env.WT_CAST_DETACHED_RUN_ID;
+  delete process.env.WT_CAST_DETACHED_RUN_ID;
+  try {
+    if (detachedRunId) {
+      let handoff = '';
+      process.stdin.setEncoding('utf8');
+      process.stdin.on('data', chunk => { handoff += chunk; });
+      await once(process.stdin.resume(), 'end');
+      if (handoff.trim() !== 'go') process.exit(1);
+    }
+    await main(detachedRunId);
+  } catch (error) {
+    if (detachedRunId) {
+      try {
+        const cwdRoot = fs.realpathSync(process.cwd());
+        const castRoot = path.join(cwdRoot, '.work-together', 'cast');
+        const dir = resolveRunDir(cwdRoot, castRoot, detachedRunId);
+        const stateFile = path.join(dir, 'state.json');
+        const state = ownedDetachedState(stateFile, detachedRunId);
+        if (state && !TERMINAL_STATUSES.has(state.status)) {
+          const failLine = `[${formatClock()}] 后台执行失败：${error.message}`;
+          try { fs.appendFileSync(path.join(dir, 'progress.log'), failLine + '\n'); } catch {}
+          const updatedAt = new Date().toISOString();
+          const failedState = {
+            ...state,
+            status: 'failed',
+            error: error.message,
+            updatedAt,
+            stepsCount: (state.stepsCount || 0) + 1,
+            lastStep: failLine,
+            recentSteps: [...(state.recentSteps || []), failLine].slice(-80)
+          };
+          try {
+            atomicJson(path.join(castRoot, 'latest.json'), {
+              runId: detachedRunId, scene: failedState.scene, status: 'failed',
+              sessionId: failedState.sessionId || null, deeplink: failedState.deeplink || null, updatedAt
+            });
+          } catch {}
+          try { fs.writeFileSync(path.join(dir, 'LIVE.md'), renderLiveMarkdown(failedState), 'utf8'); } catch {}
+          atomicJson(stateFile, failedState);
+        }
+      } catch (writeError) { console.error(writeError.message); }
+    }
+    console.error(error.message);
+    process.exitCode = 1;
+  }
 }

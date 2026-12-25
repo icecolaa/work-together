@@ -20,6 +20,9 @@ team 需要同步 Gitee Issue/PR 时，使用 [Gitee 接入说明](gitee.md) 的
 | `workflow.mjs verify <包ID> <证据文件> [--self-review]` | 登记独立验收证据，状态转 verified；接管后同族未验收包须 `--self-review` 显式登记自验 | 主持方核对完产物后 |
 | `workflow.mjs cancel <包ID>` | 向原会话送停止请求 | 需要中断某包时 |
 | `workflow.mjs takeover <主持方/执行器>` | 主持方失效（缺额度/失联）时移交主持权（支持 `gemini` / `codex` / 五款桌面执行器）：写 coordinatorHistory，此后派发排除现任同族；调度器运行中禁止接管 | 原主持方无法继续，由其他工具会话接管时 |
+| `cast.mjs show / doctor [--me gemini]` | 检查本机 `codex` CLI、桌面端 `codex://` 协议与全部协同场景 | Gemini 统筹调度 GPT 前 |
+| `cast.mjs run <plan\|check\|work\|review\|ask> --task ...` | 按场景调度本机 `codex` CLI（Windows 默认弹 UTF-8 实时监控窗，结束后直达桌面端） | 方案共创、顾问审方案、派活、审改动、快问 |
+| `cast.mjs status / watch / open [--window\|--tui\|--force-app] / list` | 查看实时状态、流式跟进、打开桌面端或交互终端（运行中自动改开监控窗防 `thread not loaded`） | 实时观测或接管 Codex 会话时 |
 
 状态机：`queued → running → needs_user → exec_done → verified`；异常分支 `failed / unknown / blocked / cancelled`。unknown 不重派，先查原会话。遇到问题按症状查 [faq.md](faq.md)。
 

@@ -1,6 +1,6 @@
 # HANDOFF — work-together 新窗口交接
 
-核对日期：2026-12-15（Asia/Shanghai）。当前源码 **v1.10.1**，修复 v1.10.0 真机实测中提前拉起 `codex://threads/<id>` 触发 Codex 桌面端 `thread not loaded` 报错的问题：`scripts/cast.mjs` 改为在 Windows 默认启动带 UTF-8 BOM 的 `watch.ps1` 实时监控窗（兼容中文路径、无乱码、结束后自动收尾）观看每一步执行过程，仅在 `codex exec` 退出并确认 `~/.codex/sessions` rollout 文件落盘释放锁后再自动拉起 Codex 桌面端；运行中调用 `cast.mjs open` 自动改开实时监控窗防踩锁。本轮 `tests/gemini-cast.test.mjs`（6/6）与 v1/startup 回归（38/38）全部通过（未改动的 `team`/`gitee` 延续 v1.9.0 的 27/27 基线）；本机已同步至 `~/.codex/skills/work-together` 与 `~/.gemini/config/skills/work-together`（35 文件）；SkillHub `1.10.1` 已提交，`versionId=611821`（审核/安全扫描 `pending`）。发布记录见 `docs/release-1.10.1.md`。
+核对日期：2026-12-25（Asia/Shanghai）。当前源码 **v1.10.2**，由 Gemini 与 Codex（GPT）按 `work-together` 完整协同闭环（`check` 审方案 → `work --worktree` 隔离派活 → 2 轮 `review` 复核）完成参数/路径/会话安全边界、后台 `--detach`/`watch` 生命周期、PowerShell 弯引号转义、`cdp.mjs` WebSocket 握手超时、`core.mjs` `atomicJson` 重试清理及 `workflow.mjs` 验收计划哈希/保守锁恢复与控制文件会话一致校验等全面加固。全量 `npm test` **87/87 全部通过**（较 v1.10.1 的 71 项净增 16 项边界回归测试）。发布记录见 `docs/release-1.10.2.md`。
 
 ## 1. 已接受的目标与当前交付
 
@@ -23,25 +23,19 @@ v1.7.0 新增 scripts/team.mjs 入口，旧 workflow.mjs 的 run/verify/takeover
 
 普通 run/collect 默认保持本地；用户显式使用 gitee sync/watch 后才创建 Issue、推送专用团队分支和创建 PR。不会自动合并 PR、推送目标分支或修改分支保护。尚不接外部聊天、不支持多机 worker 或 team 主持方切换命令。接入配置 .work-together/gitee.json 仅保存环境变量名，API 令牌从现有 GITEE_OPEN_API 读取，Git 凭据单独沿用已有配置。
 
-## 2. 本轮验证
+## 2. 验证基线与当前状态
 
 | 项目 | 结果 |
 |---|---|
 | 项目 / 分支 | E:\code\work-together / main |
-| 修改前 HEAD | 6d683f0424fe238b8eb8f3064c33e7882fe44651 |
-| 修改前工作树 | 研究文档 docs/multi-agent-feasibility.md 已存在为未跟踪文件，本轮保留并更新 |
-| 版本 | package.json、源 SKILL.md 均为 1.8.1；相较 1.8.0 只改概述与说明 |
-| Node | 本机 v26.5.1；team 要求 >=22.13，使用 node:sqlite，无 npm 运行依赖 |
-| 自动化 | npm test **65/65 通过**，0 fail、0 skip；旧模式 38、team 15、Gitee 12；末尾目标分支保护与操作错误清理另有定向重跑 |
-| Windows 启动 | 全测内通过，内部 27 场景；本轮未重新单独跑 PS5.1，上一轮 v1.6.2 曾通过 |
-| 桌面预检 | ZCode 桥可用；Qoder 双区、WorkBuddy 双区未连接，本轮未启动或重启这些应用 |
-| 真实 team 闭环 | Windows ZCode 3.16.3.8992，精确 GLM-5.3-FlashX / yolo / max；自动规划三任务、双 agent、消息、独立验收、串行集成通过 |
-| 并发观测 | 两任务事件区间重叠 80163 ms；不代表固定加速比或模型请求全程并行 |
-| 测试项目状态 | 三任务 merged，检查输出 SMOKE_CHECK_OK；主分支工作区干净、主目录没有产物；runner 已退出、锁已释放 |
-| Gitee 真实验证 | 复用 ice-colaa/work-together；成功创建并对账测试 Issue IKQIKS、PR #1，人工正文保留，远程差异仅一份测试文档，已关闭测试单，PR 未合并 |
-| 远程 / SkillHub | 隔离验证时 main 保持 6d683f0；随后功能 9e82c4e 已双推。1.8.0 提交 versionId=462820，用户补充文案后再提交 1.8.1 versionId=462837，均需以实时审核结果为准 |
+| 当前版本 | `package.json`、源 `SKILL.md` 均为 **1.10.2**（见 `docs/release-1.9.0.md`、`docs/release-1.10.0.md`、`docs/release-1.10.1.md`、`docs/release-1.10.2.md`） |
+| Node | 本机 v26.5.1；要求 >=22.13，使用 `node:sqlite`，零 npm 运行依赖 |
+| 自动化测试 | `npm test` **87/87 全量通过**（0 fail、0 skip；新增 `tests/cdp-connect.test.mjs` 4 项、`tests/gemini-cast.test.mjs` +8 项、`tests/verification.test.mjs` +4 项） |
+| Windows 启动 | 全测内通过，内部 27 场景 |
+| 历史真机闭环（v1.7.0 / v1.8.0） | Windows ZCode 3.16.3.8992 精确 GLM-5.3-FlashX 自动规划三任务、双 agent、消息、独立验收、串行集成通过；Gitee 复用 `ice-colaa/work-together` 完成 Issue/PR 对账闭环 |
+| 远端 / SkillHub | GitHub（`icecolaa/work-together`）与 Gitee（`ice-colaa/work-together`）双远端同步；SkillHub 1.10.1 已提交 `versionId=611821`（1.10.2 待按需提交） |
 
-本机 Skill 安装目录为 C:\Users\lenovo\.codex\skills\work-together。包内共 28 文件；v1.8.0 安装版 gitee watch --once 对账通过，测试 Issue/PR 保持 closed、未合并。1.8.1 的官方 CLI dry-run、临时投影 Codex 核心校验、版本一致性、入口链接及老板/员工/无需 Gitee 文案断言均通过，不删除源扩展字段；安装一致性以本轮最终 SHA256 核对为准。
+本机 Skill 安装目录包含 `C:\Users\lenovo\.codex\skills\work-together` 与 `C:\Users\lenovo\.gemini\config\skills\work-together`。改源 `skills/work-together` 验证后需同步两边安装目录并核对版本/文件一致性。
 
 现场细节见 docs/verification-1.7.0.md；原生会话、令牌、消息原文、完整证据只在 .local/team-smoke-v17/.work-together，Git 忽略。不要把个人 sessionId/账号配置写入公开交接。
 
@@ -71,6 +65,7 @@ Gitee 细节见 docs/verification-1.8.0.md；接口快照和真实远程对账 p
 
 | 入口 | 用途 |
 |---|---|
+| scripts/cast.mjs / scenes/*.md / references/gemini-gpt.md | Gemini 统筹 + GPT（Codex CLI）五大场景调度、实时监控窗、防 `thread not loaded` 桌面直达 |
 | scripts/team.mjs | 新模式 CLI：init/plan/run/status/watch/claim/append/propose/message/report/inbox/open/cancel/abandon/retry/revise/verify/collect/stop |
 | scripts/team-core.mjs | v2 计划校验、能力匹配、容量/依赖/归属、视图 |
 | scripts/team-store.mjs | SQLite 事务、事件、认领、消息、增量图和修订 |

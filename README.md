@@ -26,7 +26,7 @@
 
 想查看进展，只需问「现在谁在做什么，哪些等检查，有没有卡住？」。免费模型选择可理解为按名单找符合预算的员工；老板检查当前资格，找不到就报告，不自动改用收费模型。Windows 是已验证平台，macOS 仍为实验性；通俗讲解不改变这些实际限制。
 
-## Gemini 统筹 + GPT（Codex CLI）场景协同（v1.9.0，无 Claude 方案）
+## Gemini 统筹 + GPT（Codex CLI）场景协同（v1.9.0–v1.10.2，实时可见）
 
 针对没有 Claude、拥有 **Gemini + GPT** 的协作场景，新增零依赖 `scripts/cast.mjs` 与 5 套可自定义场景模板（`skills/work-together/scenes/`）：
 

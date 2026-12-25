@@ -17,6 +17,18 @@ const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
 const stateFile=path.join(dir,'state.json');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const visibilityFile=id=>path.join(dir,id+'.visibility.json');
+function inspectLock(lockFile) {
+  if(!fs.existsSync(lockFile))return {exists:false,alive:false,corrupt:false,pid:null};
+  let owner;
+  try{owner=JSON.parse(fs.readFileSync(lockFile,'utf8'));}
+  catch{return {exists:true,alive:true,corrupt:true,pid:null};}
+  if(!Number.isInteger(owner?.pid)||owner.pid<=0)return {exists:true,alive:true,corrupt:true,pid:null};
+  try{process.kill(owner.pid,0);return {exists:true,alive:true,corrupt:false,pid:owner.pid};}
+  catch(error){
+    if(error?.code==='ESRCH')return {exists:true,alive:false,corrupt:false,pid:owner.pid};
+    return {exists:true,alive:true,corrupt:false,pid:owner.pid,permissionDenied:error?.code==='EPERM'};
+  }
+}
 async function showJob(desktop,job,marker='') {
   try {const proof=await desktop.focus(root,job.sessionId,marker);atomicJson(visibilityFile(job.id),proof);job.visibility=proof;return proof;}
   catch(error){job.visibility={sessionId:job.sessionId,workspace:root,confirmed:false,error:error.message,checkedAt:new Date().toISOString()};atomicJson(visibilityFile(job.id),job.visibility);return job.visibility;}
@@ -46,38 +58,43 @@ async function main(){
       throw Error(`接管后该包由现任主持方(${s.coordinator})同族执行，自验不成立：加 --self-review 显式登记，或交由其他工具/原主持方复核`);
     const visible=fs.existsSync(visibilityFile(id))?read(visibilityFile(id)):j.visibility;
     if(!visible?.confirmed||visible.sessionId!==j.sessionId||visible.workspace!==root)throw Error('尚未确认目标桌面会话可见；先执行 open '+id+'，核对执行过程后再验收');
-    const currentViolations=s.baseline?boundaryChanges(s.baseline,fingerprint(root),read(s.planFile).tasks,root):s.boundaryViolations;
+    let currentViolations=s.boundaryViolations;
+    if(s.baseline){
+      const verifiedPlan=validatePlan(read(s.planFile),root);
+      const currentPlanHash=createHash('sha256').update(JSON.stringify(verifiedPlan)).digest('hex');
+      if(s.planHash&&s.planHash!==currentPlanHash)throw Error('计划文件在运行后已变化，拒绝按修改后的归属清单验收');
+      currentViolations=boundaryChanges(s.baseline,fingerprint(root),verifiedPlan.tasks,root);
+    }
     if(currentViolations?.length)throw Error('存在归属清单外变更，必须先修复或重新明确 Spec：'+currentViolations.join(', '));
     const file=path.resolve(evidence||'');if(!evidence||!fs.statSync(file).isFile()||!fs.readFileSync(file,'utf8').trim())throw Error('必须提供主持方独立验收证据文件');
     j.visibility=visible;
-    fs.mkdirSync(path.join(dir,'controls'),{recursive:true});atomicJson(path.join(dir,'controls',id+'.json'),{action:'verified',evidence:file,visibility:visible,reviewer:s.coordinator||'codex',selfReview:selfReview||undefined});
+    fs.mkdirSync(path.join(dir,'controls'),{recursive:true});atomicJson(path.join(dir,'controls',id+'.json'),{action:'verified',sessionId:j.sessionId,evidence:file,visibility:visible,reviewer:s.coordinator||'codex',selfReview:selfReview||undefined});
     // A process can remain alive after the runner released its lock. Wait for an
     // acknowledgement or apply offline only after the writer has finished.
     for(let attempt=0;attempt<21;attempt++){
       const current=read(stateFile);
       if(current.jobs[id].status==='verified'){console.log(`${id}: 已验收并记录证据${selfReview?'（--self-review 自验登记）':''}`);return;}
-      const lockFile=path.join(dir,'runner.lock');let alive=false;
-      try{if(fs.existsSync(lockFile)){const owner=read(lockFile);process.kill(owner.pid,0);alive=true;}}catch{}
-      if(!alive){current.jobs[id].status='verified';current.jobs[id].evidence=file;current.jobs[id].visibility=visible;current.jobs[id].reviewer=s.coordinator||'codex';if(selfReview)current.jobs[id].selfReviewed=true;atomicJson(stateFile,current);render(current);console.log(`${id}: 已验收并记录证据${selfReview?'（--self-review 自验登记）':''}`);return;}
+      const lockInfo=inspectLock(path.join(dir,'runner.lock'));
+      if(!lockInfo.alive){current.jobs[id].status='verified';current.jobs[id].evidence=file;current.jobs[id].visibility=visible;current.jobs[id].reviewer=s.coordinator||'codex';if(selfReview)current.jobs[id].selfReviewed=true;atomicJson(stateFile,current);render(current);console.log(`${id}: 已验收并记录证据${selfReview?'（--self-review 自验登记）':''}`);return;}
       await sleep(100);
     }
     console.log(`${id}: 验收证据已排队，等待调度器确认；用 status 查看结果`);return;
   }
-  if(cmd==='cancel'){const s=read(stateFile),j=s.jobs[args[0]];if(!j?.sessionId)throw Error('未知会话');const d=await connect(j.engine||s.engine);try{await d.cancel(root,j.sessionId);fs.mkdirSync(path.join(dir,'controls'),{recursive:true});atomicJson(path.join(dir,'controls',j.id+'.json'),{action:'cancel'});console.log('停止请求已送到原会话；请检查桌面最终状态');}finally{d.close();}return;}
+  if(cmd==='cancel'){const s=read(stateFile),j=s.jobs[args[0]];if(!j?.sessionId)throw Error('未知会话');const d=await connect(j.engine||s.engine);try{await d.cancel(root,j.sessionId);fs.mkdirSync(path.join(dir,'controls'),{recursive:true});atomicJson(path.join(dir,'controls',j.id+'.json'),{action:'cancel',sessionId:j.sessionId});console.log('停止请求已送到原会话；请检查桌面最终状态');}finally{d.close();}return;}
   if(cmd==='takeover'){
     if(!args[0])throw Error('takeover 需要目标主持方/执行器：gemini / codex / '+EXECUTOR_ORDER.join(' / '));
     const engine=normalizeCoordinator(args[0]);
     if(!validCoordinator(engine))throw Error('未知执行器：'+args[0]);
     const s=read(stateFile),prev=normalizeCoordinator(s.coordinator||'codex');
     if(family(engine)===family(prev))throw Error(`主持方已是 ${prev}（同族 ${family(prev)}），无需接管`);
-    const lockFile=path.join(dir,'runner.lock');let alive=null;
-    try{if(fs.existsSync(lockFile)){const owner=read(lockFile);process.kill(owner.pid,0);alive=owner.pid;}}catch{}
-    if(alive)throw Error(`调度器 ${alive} 仍在运行：先等其退出（或终止）再接管，运行中状态以 state.json 为准`);
+    const lockInfo=inspectLock(path.join(dir,'runner.lock'));
+    if(lockInfo.corrupt)throw Error('发现损坏或正在写入的调度锁，暂不允许接管；请先核查原调度器状态');
+    if(lockInfo.alive)throw Error(`调度器 ${lockInfo.pid} 仍在运行：先等其退出（或终止）再接管，运行中状态以 state.json 为准`);
     s.coordinatorHistory??=[];s.coordinatorHistory.push({from:prev,to:engine,at:new Date().toISOString()});
     s.coordinator=engine;atomicJson(stateFile,s);render(s);
     const risky=Object.values(s.jobs).filter(j=>family(j.engine||'')===family(engine)&&j.status!=='verified').map(j=>j.id);
     console.log(`主持方已从 ${prev} 移交给 ${engine}；现任派发将排除 ${family(engine)} 家族。`);
-    console.log(risky.length?`自验风险：${risky.join('、')} 由 ${family(engine)} 家族执行且未验收，verify 需 --self-review 显式登记或交由其他工具复核。`:'无非同族不可自验的未验收包。');
+    console.log(risky.length?`自验风险：${risky.join('、')} 由 ${family(engine)} 家族执行且未验收，verify 需 --self-review 显式登记或交由其他工具复核。`:'无同族不可自验的未验收包。');
     console.log('继续：status / watch / verify <包ID> <证据> [--self-review]；调度器恢复用 run <plan> --resume（resume 按初始主持方校验）。');
     return;
   }
@@ -86,7 +103,25 @@ async function main(){
   const planHash=createHash('sha256').update(JSON.stringify(plan)).digest('hex');
   fs.mkdirSync(dir,{recursive:true});fs.mkdirSync(path.join(dir,'controls'),{recursive:true});
   const lock=path.join(dir,'runner.lock');
-  if(fs.existsSync(lock)){const old=read(lock);let alive=false;try{process.kill(old.pid,0);alive=true;}catch{}if(alive)throw Error(`调度器 ${old.pid} 正在运行`);if(!args.includes('--resume'))throw Error('发现旧锁，请检查原桌面会话后用 run <plan> --resume 查询恢复');fs.unlinkSync(lock);}
+  const lockInfo=inspectLock(lock);
+  if(lockInfo.exists){
+    if(lockInfo.corrupt)throw Error('发现损坏或正在写入的调度锁，请先核查原进程后再恢复');
+    if(lockInfo.alive)throw Error(`调度器 ${lockInfo.pid} 正在运行`);
+    if(!args.includes('--resume'))throw Error('发现旧锁，请检查原桌面会话后用 run <plan> --resume 查询恢复');
+    // Atomically move the stale lock aside and delete ONLY if it still holds the exact dead PID we inspected.
+    const retired=`${lock}.stale.${process.pid}.${randomUUID().slice(0,8)}`;
+    try{
+      fs.renameSync(lock,retired);
+      const retiredInfo=inspectLock(retired);
+      if(retiredInfo.corrupt||retiredInfo.alive||retiredInfo.pid!==lockInfo.pid){
+        try{fs.renameSync(retired,lock);}catch{}
+        throw Error(retiredInfo.corrupt?'另一调度器正在写入锁，暂不恢复':`调度器 ${retiredInfo.pid} 正在运行`);
+      }
+      try{fs.unlinkSync(retired);}catch{}
+    }catch(error){
+      if(error?.code!=='ENOENT')throw error;
+    }
+  }
   let state=fs.existsSync(stateFile)&&args.includes('--resume')?read(stateFile):{engine:plan.engine,coordinator:plan.coordinator,planFile,jobs:Object.fromEntries(plan.tasks.map(t=>[t.id,{id:t.id,status:'queued',engine:t.engine||plan.engine,attempted:[],history:[]}]))};
   if(state.engine!==plan.engine||state.planFile!==planFile)throw Error('恢复时必须使用原 plan 和 engine');
   const origin=normalizeCoordinator((state.coordinatorHistory?.[0]?.from)||(state.coordinator||'codex'));
@@ -97,7 +132,19 @@ async function main(){
   state.planHash=planHash;
   if(args.includes('--resume'))for(const j of Object.values(state.jobs))if(['creating','dispatching'].includes(j.status))j.status='unknown';
   if(fs.existsSync(stateFile)&&!args.includes('--resume'))throw Error('此目录已有运行记录；用 --resume 恢复，或先归档整个 .work-together 后开始新任务');
-  state.pid=process.pid;const lockFd=fs.openSync(lock,'wx');try{fs.writeFileSync(lockFd,JSON.stringify({pid:process.pid}));}finally{fs.closeSync(lockFd);}
+  state.pid=process.pid;
+  const lockTmp=`${lock}.tmp.${process.pid}.${randomUUID().slice(0,8)}`;
+  fs.writeFileSync(lockTmp,JSON.stringify({pid:process.pid}),{flag:'wx'});
+  try{
+    fs.linkSync(lockTmp,lock);
+  }catch(error){
+    if(error?.code==='EEXIST')throw Error('另一调度器正在启动或运行');
+    let lockFd;
+    try{lockFd=fs.openSync(lock,'wx');}catch(e){if(e?.code==='EEXIST')throw Error('另一调度器正在启动或运行');throw e;}
+    try{fs.writeFileSync(lockFd,JSON.stringify({pid:process.pid}));}finally{fs.closeSync(lockFd);}
+  }finally{
+    try{fs.unlinkSync(lockTmp);}catch{}
+  }
   state.baseline??=fingerprint(root);
   const hostLabel=coordinatorLabel(state.coordinator);
   const desktops={};
@@ -109,7 +156,7 @@ async function main(){
     state.modelPolicy??={};
     save();console.log(`共 ${plan.tasks.length} 包；候选顺序 ${EXECUTOR_ORDER.join(' → ')}；详细记录在 .work-together。`);
     for(;;){
-      for(const task of plan.tasks){const j=state.jobs[task.id],ctl=path.join(dir,'controls',j.id+'.json');if(fs.existsSync(ctl)){const c=read(ctl);if(c.action==='verified'&&j.status==='exec_done'){j.status='verified';j.evidence=c.evidence;j.visibility=c.visibility;j.reviewer=c.reviewer;if(c.selfReview)j.selfReviewed=true;}if(c.action==='cancel'&&['running','needs_user'].includes(j.status))j.cancelRequested=true;}}
+      for(const task of plan.tasks){const j=state.jobs[task.id],ctl=path.join(dir,'controls',j.id+'.json');if(fs.existsSync(ctl)){const c=read(ctl);const ctlSession=c.sessionId||c.visibility?.sessionId;const sameSession=Boolean(ctlSession&&ctlSession===j.sessionId);if(c.action==='verified'&&j.status==='exec_done'&&sameSession){j.status='verified';j.evidence=c.evidence;j.visibility=c.visibility;j.reviewer=c.reviewer;if(c.selfReview)j.selfReviewed=true;}if(c.action==='cancel'&&['running','needs_user'].includes(j.status)&&sameSession)j.cancelRequested=true;}}
       for(const task of plan.tasks){const j=state.jobs[task.id];if(!['running','needs_user','unknown'].includes(j.status)||!j.sessionId)continue;
         try{const d=await desktopFor(j),previous=j.status,snap=await d.snapshot(root,j.sessionId);fs.appendFileSync(path.join(dir,j.id+'.jsonl'),JSON.stringify({at:Date.now(),engine:j.engine,sessionId:j.sessionId,snapshot:snap})+'\n');const next=summarize(snap);j.status=j.cancelRequested&&stopped(snap)?'cancelled':next;j.summary=(snap.messages?.at(-1)?.text||'').slice(-6000);j.todos=snap.todos||[];j.pending=snap.pending||[];j.error=next==='failed'?JSON.stringify(snap.error||snap.run?.error||snap.messages?.find(m=>m.error)?.error||'执行失败'):undefined;
           if(next==='needs_user'&&previous!=='needs_user')await showJob(d,j);
@@ -154,6 +201,6 @@ async function main(){
       if(jobs.some(j=>['creating','dispatching','unknown'].includes(j.status))&&!jobs.some(j=>['running','needs_user'].includes(j.status))){console.log('执行结果未知，已保留原会话与锁；检查后 --resume，禁止重派。');break;}
       await sleep(3000);
     }
-  }finally{save();for(const desktop of Object.values(desktops))desktop.close();if(clean)fs.unlinkSync(lock);}
+  }finally{save();for(const desktop of Object.values(desktops))desktop.close();if(clean){const currentLock=inspectLock(lock);if(currentLock.exists&&!currentLock.corrupt&&currentLock.pid===process.pid)fs.unlinkSync(lock);}}
 }
 main().catch(e=>{console.error(e.message);process.exitCode=1;});

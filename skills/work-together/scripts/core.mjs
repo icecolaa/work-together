@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {validEngine,validCoordinator,normalizeCoordinator,family} from './executors.mjs';
 export function fingerprint(root) {
   const result={};
@@ -43,7 +43,22 @@ export function validatePlan(plan,root) {
   const done=new Set();while(done.size<ids.size){const next=plan.tasks.filter(t=>!done.has(t.id)&&(t.dependsOn||[]).every(d=>done.has(d)));if(!next.length)throw Error('依赖存在环或未知任务');next.forEach(t=>done.add(t.id));} return plan;
 }
 export function canStart(task,active,root) { const files=task.files.map(f=>ownedPath(root,f));return active.every(a=>a.files.every(f=>files.every(p=>!overlap(p,ownedPath(root,f))))); }
-export function atomicJson(file,data) { const tmp=file+'.'+process.pid+'.tmp';fs.writeFileSync(tmp,JSON.stringify(data,null,2)+'\n');fs.renameSync(tmp,file); }
+const ATOMIC_WAIT_BUF = new Int32Array(new SharedArrayBuffer(4));
+export function atomicJson(file,data) {
+  const tmp=`${file}.${process.pid}.${randomUUID().slice(0,8)}.tmp`;
+  fs.writeFileSync(tmp,JSON.stringify(data,null,2)+'\n',{flag:'wx'});
+  for(let attempt=0;;attempt++){
+    try{fs.renameSync(tmp,file);return;}
+    catch(error){
+      if(attempt<5&&['EPERM','EBUSY','EACCES'].includes(error?.code)){
+        Atomics.wait(ATOMIC_WAIT_BUF,0,0,20*(attempt+1));
+        continue;
+      }
+      try{fs.unlinkSync(tmp);}catch{}
+      throw error;
+    }
+  }
+}
 export function summarize(snapshot) {
   if(snapshot.pending?.length)return 'needs_user';
   if(['waiting_permission','waiting_input','awaiting_permission','awaiting_input'].includes(snapshot.state))return 'needs_user';
